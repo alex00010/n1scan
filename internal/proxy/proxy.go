@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -265,7 +266,7 @@ func pump(r *bufio.Reader, w io.Writer, tr *tracker, fromClient bool, rewrite fu
 	bw := bufio.NewWriterSize(w, 64<<10)
 	defer bw.Flush()
 	for {
-		f, err := pgwire.ReadFrame(r)
+		f, rest, err := readFrame(r)
 		if err != nil {
 			if len(f.Raw) > 0 {
 				// framing problem: stop decoding, keep the bytes flowing
@@ -290,12 +291,51 @@ func pump(r *bufio.Reader, w io.Writer, tr *tracker, fromClient bool, rewrite fu
 		if _, err := bw.Write(f.Raw); err != nil {
 			return
 		}
+		if rest > 0 {
+			// large message: stream the remainder instead of buffering it
+			if _, err := io.CopyN(bw, r, rest); err != nil {
+				return
+			}
+		}
 		if r.Buffered() == 0 {
 			if err := bw.Flush(); err != nil {
 				return
 			}
 		}
 	}
+}
+
+// bufferLimit is the largest message held in memory whole. Larger ones (big
+// DataRows, bytea uploads) are streamed after the first prefixLen bytes.
+const (
+	bufferLimit = 1 << 20
+	prefixLen   = 8 << 10
+)
+
+// readFrame returns the next frame, or for a large one its first bytes plus
+// the number of bytes still to copy.
+func readFrame(r *bufio.Reader) (pgwire.Frame, int64, error) {
+	hdr, err := r.Peek(5)
+	if err != nil {
+		f, err := pgwire.ReadFrame(r) // short read: let ReadFrame report it
+		return f, 0, err
+	}
+	n := int64(binary.BigEndian.Uint32(hdr[1:]))
+	if n < 4 || n > pgwire.MaxProtocolFrame {
+		raw := make([]byte, 5)
+		r.Read(raw)
+		return pgwire.Frame{Type: hdr[0], Raw: raw}, 0, fmt.Errorf("pgwire: bad length %d", n)
+	}
+	if n+1 <= bufferLimit {
+		f, err := pgwire.ReadFrame(r)
+		return f, 0, err
+	}
+	pre := int64(prefixLen)
+	raw := make([]byte, 5+pre)
+	if _, err := io.ReadFull(r, raw); err != nil {
+		return pgwire.Frame{}, 0, err
+	}
+	return pgwire.Frame{Type: raw[0], Raw: raw, Partial: true}, n - 4 - pre, nil
 }
 
 // safe runs fn and swallows panics: observation must never break traffic.

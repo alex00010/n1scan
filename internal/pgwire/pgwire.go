@@ -19,17 +19,21 @@ const (
 	ProtocolV3        = 196608
 )
 
-// MaxFrame is the largest frame n1scan will buffer. Anything larger makes the
-// proxy fall back to raw byte copying for the rest of the connection.
-const MaxFrame = 1 << 30
+// MaxFrame is the largest frame ReadFrame will buffer.
+const MaxFrame = 64 << 20
+
+// MaxProtocolFrame is the largest length PostgreSQL itself accepts; anything
+// above it means the stream is not the PostgreSQL protocol.
+const MaxProtocolFrame = 1<<30 + 1<<20
 
 // ErrTooLarge is returned when a frame claims a length above MaxFrame.
 var ErrTooLarge = errors.New("pgwire: frame too large")
 
 // Frame is one protocol message. Type is 0 for startup-phase messages.
 type Frame struct {
-	Type byte
-	Raw  []byte // the whole message, header included
+	Type    byte
+	Raw     []byte // the whole message, header included (or a prefix if Partial)
+	Partial bool   // Raw holds only the header and the start of the body
 }
 
 // Body returns the payload after the header.
@@ -299,4 +303,14 @@ func StripChannelBinding(f Frame) Frame {
 	raw[0] = 'R'
 	binary.BigEndian.PutUint32(raw[1:], uint32(4+len(nb)))
 	return Frame{Type: 'R', Raw: append(raw, nb...)}
+}
+
+// BindNames returns the portal and statement names from the start of a Bind body.
+func BindNames(body []byte) (portal, statement string) {
+	p, rest, ok := cstring(body)
+	if !ok {
+		return "", ""
+	}
+	s, _, _ := cstring(rest)
+	return p, s
 }

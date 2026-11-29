@@ -100,6 +100,9 @@ func (t *tracker) client(f pgwire.Frame) {
 	case 'B':
 		b, err := pgwire.DecodeBind(f.Body())
 		if err != nil {
+			// huge Bind (streamed): we only know the names
+			portalName, statement := pgwire.BindNames(f.Body())
+			t.portals[portalName] = portal{sql: t.stmts[statement].sql, params: []string{"(large parameters not shown)"}}
 			return
 		}
 		st := t.stmts[b.Statement]

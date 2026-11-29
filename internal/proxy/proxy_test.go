@@ -206,3 +206,33 @@ func TestRefuseRemote(t *testing.T) {
 		}
 	}
 }
+
+func TestLargeMessages(t *testing.T) {
+	_, s, dsn := startProxy(t)
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	big := strings.Repeat("abcdefghij", 500_000) // 5 MB parameter and result
+	var back string
+	if err := c.QueryRow(ctx, "SELECT $1::text", big).Scan(&back); err != nil {
+		t.Fatal(err)
+	}
+	if back != big {
+		t.Fatalf("round trip changed the value (len %d)", len(back))
+	}
+	var n int
+	if err := c.QueryRow(ctx, "SELECT length(repeat('x', 20000000))").Scan(&n); err != nil || n != 20000000 {
+		t.Fatal(err, n)
+	}
+	var r string
+	if err := c.QueryRow(ctx, "SELECT repeat('y', 3000000)").Scan(&r); err != nil || len(r) != 3000000 {
+		t.Fatal(err, len(r))
+	}
+	qs := waitFor(t, s, func(qs []event.Query) bool { return len(qs) >= 3 })
+	if len(qs) < 3 || qs[0].Fingerprint != "select ?::text" {
+		t.Fatalf("tracking after large frames: %+v", len(qs))
+	}
+}

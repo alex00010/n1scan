@@ -67,3 +67,18 @@ func TestStripChannelBinding(t *testing.T) {
 		t.Fatal("AuthenticationOk modified")
 	}
 }
+
+func FuzzDecoders(f *testing.F) {
+	f.Add([]byte("p\x00s\x00\x00\x01\x00\x01\x00\x01\x00\x00\x00\x01x\x00\x00"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		DecodeBind(b)
+		DecodeParse(b)
+		DecodeError(b)
+		DecodeClose(b)
+		StripChannelBinding(frame('R', b))
+		ReadFrame(bytes.NewReader(b))
+		if f, err := ReadStartup(bytes.NewReader(b)); err == nil {
+			StartupParams(f)
+		}
+	})
+}
