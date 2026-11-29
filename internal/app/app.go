@@ -1,0 +1,194 @@
+// Package app wires the proxy, the detector, the explainer and the outputs.
+package app
+
+import (
+	"context"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/alex00010/n1scan/internal/detect"
+	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/explain"
+	"github.com/alex00010/n1scan/internal/proxy"
+	"github.com/alex00010/n1scan/internal/report"
+)
+
+// Options configure a session.
+type Options struct {
+	Listen      string
+	Upstream    string
+	UpstreamSSL string
+	AllowRemote bool
+	DSN         string // for EXPLAIN; empty disables suggestions
+	Threshold   int
+	Gap         time.Duration
+	Scope       string
+	Duplicates  bool
+	Ignore      []*regexp.Regexp
+	MinRows     float64
+	Logf        func(string, ...any)
+}
+
+// Sink receives events. Methods may be called from many goroutines.
+type Sink interface {
+	Conn(id int64, open bool, params map[string]string)
+	Query(event.Query)
+	Finding(event.Finding)
+	Suggestion(fingerprint string, s *event.Suggestion)
+}
+
+// App is one running n1scan session.
+type App struct {
+	opts    Options
+	Summary *report.Summary
+	srv     *proxy.Server
+	det     *detect.Detector
+	exp     *explain.Explainer
+	sinks   []Sink
+
+	mu        sync.Mutex
+	suggested map[string]*event.Suggestion
+	asked     map[string]bool
+	explains  sync.WaitGroup
+	stop      chan struct{}
+	served    chan error
+}
+
+// Start listens and begins proxying.
+func Start(opts Options, sinks ...Sink) (*App, error) {
+	a := &App{
+		opts:      opts,
+		Summary:   report.NewSummary(),
+		sinks:     sinks,
+		suggested: map[string]*event.Suggestion{},
+		asked:     map[string]bool{},
+		stop:      make(chan struct{}),
+		served:    make(chan error, 1),
+	}
+	a.det = detect.New(detect.Config{
+		Threshold:  opts.Threshold,
+		Gap:        opts.Gap,
+		Scope:      opts.Scope,
+		Duplicates: opts.Duplicates,
+		Ignore:     opts.Ignore,
+	}, a.onFinding)
+	if opts.DSN != "" {
+		a.exp = explain.New(explain.Config{DSN: opts.DSN, MinRows: opts.MinRows})
+	}
+	srv, err := proxy.Listen(proxy.Config{
+		Listen:      opts.Listen,
+		Upstream:    opts.Upstream,
+		UpstreamSSL: opts.UpstreamSSL,
+		AllowRemote: opts.AllowRemote,
+		OnQuery:     a.onQuery,
+		OnConn:      a.onConn,
+		Logf:        opts.Logf,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.srv = srv
+	go func() { a.served <- srv.Serve() }()
+	go a.sweep()
+	return a, nil
+}
+
+// Addr is the listening address.
+func (a *App) Addr() string { return a.srv.Addr().String() }
+
+// Served reports a fatal accept-loop error.
+func (a *App) Served() <-chan error { return a.served }
+
+func (a *App) sweep() {
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-a.stop:
+			return
+		case now := <-t.C:
+			a.det.Sweep(now)
+		}
+	}
+}
+
+// Stop closes the proxy, closes open bursts and waits (bounded) for pending
+// EXPLAINs so the summary is complete.
+func (a *App) Stop() {
+	close(a.stop)
+	a.srv.Close()
+	a.det.Flush()
+	done := make(chan struct{})
+	go func() { a.explains.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	if a.exp != nil {
+		a.exp.Close()
+	}
+}
+
+func (a *App) onConn(id int64, open bool, params map[string]string) {
+	if open {
+		a.Summary.AddConn()
+	}
+	for _, s := range a.sinks {
+		s.Conn(id, open, params)
+	}
+}
+
+func (a *App) onQuery(q event.Query) {
+	if q.App == "n1scan-explain" {
+		return
+	}
+	a.Summary.AddQuery()
+	for _, s := range a.sinks {
+		s.Query(q)
+	}
+	a.det.Observe(q)
+}
+
+func (a *App) onFinding(f event.Finding) {
+	a.mu.Lock()
+	if sg, ok := a.suggested[f.Fingerprint]; ok {
+		f.Suggestion = sg
+	}
+	needExplain := a.exp != nil && f.Kind == event.KindNPlusOne && !a.asked[f.Fingerprint] && explain.Explainable(f.FirstSQL)
+	if needExplain {
+		a.asked[f.Fingerprint] = true
+		a.explains.Add(1)
+	}
+	a.mu.Unlock()
+
+	if f.Final {
+		a.Summary.AddFinding(f)
+	}
+	for _, s := range a.sinks {
+		s.Finding(f)
+	}
+	if needExplain {
+		go a.explainFor(f.Fingerprint, f.FirstSQL)
+	}
+}
+
+func (a *App) explainFor(fp, sql string) {
+	defer a.explains.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sg, err := a.exp.Suggest(ctx, sql)
+	if err != nil {
+		sg = &event.Suggestion{PlanError: err.Error()}
+	}
+	if sg == nil {
+		return
+	}
+	a.mu.Lock()
+	a.suggested[fp] = sg
+	a.mu.Unlock()
+	a.Summary.SetSuggestion(fp, sg)
+	for _, s := range a.sinks {
+		s.Suggestion(fp, sg)
+	}
+}

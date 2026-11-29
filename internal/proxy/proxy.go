@@ -24,6 +24,7 @@ import (
 // SSL modes for the upstream connection.
 const (
 	SSLDisable    = "disable"
+	SSLPrefer     = "prefer"      // try TLS without verification, fall back to plain text
 	SSLRequire    = "require"     // encrypt, do not verify the certificate
 	SSLVerifyFull = "verify-full" // encrypt and verify certificate + host name
 )
@@ -32,7 +33,7 @@ const (
 type Config struct {
 	Listen      string // host:port to listen on
 	Upstream    string // host:port of the real server
-	UpstreamSSL string // disable | require | verify-full
+	UpstreamSSL string // disable | prefer | require | verify-full
 	AllowRemote bool   // permit listening on non-loopback addresses
 	OnQuery     func(event.Query)
 	OnConn      func(id int64, open bool, params map[string]string)
@@ -69,7 +70,7 @@ func Listen(cfg Config) (*Server, error) {
 		cfg.UpstreamSSL = SSLDisable
 	}
 	switch cfg.UpstreamSSL {
-	case SSLDisable, SSLRequire, SSLVerifyFull:
+	case SSLDisable, SSLPrefer, SSLRequire, SSLVerifyFull:
 	default:
 		return nil, fmt.Errorf("unknown upstream ssl mode %q", cfg.UpstreamSSL)
 	}
@@ -156,12 +157,15 @@ func (s *Server) dialUpstream(ctx context.Context) (net.Conn, error) {
 		up.Close()
 		return nil, err
 	}
+	if ans[0] != 'S' && s.cfg.UpstreamSSL == SSLPrefer {
+		return up, nil
+	}
 	if ans[0] != 'S' {
 		up.Close()
 		return nil, errors.New("upstream server does not support SSL")
 	}
 	host, _, _ := net.SplitHostPort(s.cfg.Upstream)
-	tc := &tls.Config{ServerName: host, InsecureSkipVerify: s.cfg.UpstreamSSL == SSLRequire} //nolint:gosec // documented "require" semantics, as libpq
+	tc := &tls.Config{ServerName: host, InsecureSkipVerify: s.cfg.UpstreamSSL != SSLVerifyFull} //nolint:gosec // documented "require" semantics, as libpq
 	t := tls.Client(up, tc)
 	if err := t.HandshakeContext(ctx); err != nil {
 		up.Close()

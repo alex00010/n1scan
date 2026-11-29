@@ -1,0 +1,391 @@
+// Command n1scan is a local PostgreSQL proxy that spots N+1 queries and
+// suggests indexes, without changing your application's code.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/alex00010/n1scan/internal/app"
+	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/report"
+	"github.com/alex00010/n1scan/internal/tui"
+	"github.com/mattn/go-isatty"
+)
+
+var version = "dev"
+
+const usage = `n1scan - find N+1 queries by watching your app's PostgreSQL traffic.
+
+Usage:
+  n1scan [flags]                 run the proxy (live screen in a terminal)
+  n1scan run [flags] -- CMD...   run CMD with $DATABASE_URL pointed at the proxy,
+                                 print a report when it exits
+  n1scan version
+
+Point your app at the proxy (default 127.0.0.1:5433) with sslmode=disable.
+The proxy forwards everything unchanged to --upstream.
+
+Examples:
+  n1scan --dsn postgres://me:pw@localhost:5432/app
+  n1scan run --ci -- npm test
+  n1scan run --env DB_URL -- go test ./...
+
+Flags:
+`
+
+type stringList []string
+
+func (s *stringList) String() string     { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
+
+type flags struct {
+	listen, upstream, upstreamSSL, dsn, scope, envVar string
+	threshold                                         int
+	gap                                               time.Duration
+	minRows                                           float64
+	duplicates, noExplain, jsonOut, jsonQueries       bool
+	logMode, ci, allowRemote, noColor                 bool
+	ignore                                            stringList
+}
+
+func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&f.listen, "listen", "127.0.0.1:5433", "address the proxy listens on (loopback only unless --allow-remote)")
+	fs.StringVar(&f.upstream, "upstream", "", "host:port of the real PostgreSQL server (default: from --dsn, else 127.0.0.1:5432)")
+	fs.StringVar(&f.upstreamSSL, "upstream-ssl", "", "TLS to the upstream: disable, prefer, require, verify-full (default: from --dsn, else disable)")
+	fs.StringVar(&f.dsn, "dsn", "", "connection string of the real server, used for read-only EXPLAIN (index suggestions)")
+	fs.IntVar(&f.threshold, "threshold", 5, "repetitions of one query shape that count as N+1")
+	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst")
+	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per connection (conn) or across all connections (global)")
+	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
+	fs.Var(&f.ignore, "ignore", "regexp; skip query fingerprints that match (repeatable)")
+	fs.Float64Var(&f.minRows, "min-rows", 1000, "only suggest indexes for tables with at least this many rows")
+	fs.BoolVar(&f.noExplain, "no-explain", false, "never run EXPLAIN")
+	fs.BoolVar(&f.jsonOut, "json", false, "write findings as JSON lines to stdout")
+	fs.BoolVar(&f.jsonQueries, "json-queries", false, "with --json, also write every query")
+	fs.BoolVar(&f.logMode, "log", false, "plain log output instead of the live screen")
+	fs.BoolVar(&f.ci, "ci", false, "exit with status 1 if any N+1 pattern was found")
+	fs.BoolVar(&f.allowRemote, "allow-remote", false, "allow listening on a non-loopback address (exposes query text)")
+	fs.BoolVar(&f.noColor, "no-color", false, "disable colours")
+	if run {
+		fs.StringVar(&f.envVar, "env", "DATABASE_URL", "environment variable holding the connection string to rewrite")
+	}
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+func main() {
+	os.Exit(realMain(os.Args[1:]))
+}
+
+func realMain(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "version", "--version", "-version":
+			fmt.Println("n1scan", version)
+			return 0
+		case "run":
+			return runCmd(args[1:])
+		}
+	}
+	return proxyCmd(args)
+}
+
+func compileIgnore(list []string) ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for _, s := range list {
+		re, err := regexp.Compile(s)
+		if err != nil {
+			return nil, fmt.Errorf("--ignore %q: %w", s, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
+func baseOptions(f *flags) (app.Options, error) {
+	ign, err := compileIgnore(f.ignore)
+	if err != nil {
+		return app.Options{}, err
+	}
+	if f.scope != "conn" && f.scope != "global" {
+		return app.Options{}, fmt.Errorf("--scope must be conn or global")
+	}
+	return app.Options{
+		Listen:      f.listen,
+		AllowRemote: f.allowRemote,
+		Threshold:   f.threshold,
+		Gap:         f.gap,
+		Scope:       f.scope,
+		Duplicates:  f.duplicates,
+		Ignore:      ign,
+		MinRows:     f.minRows,
+	}, nil
+}
+
+// printer adapts report writers to app.Sink.
+type printer struct {
+	text *report.Text
+	js   *report.JSON
+}
+
+func (p printer) Conn(int64, bool, map[string]string) {}
+func (p printer) Query(q event.Query) {
+	if p.js != nil {
+		p.js.Query(q)
+	}
+}
+func (p printer) Finding(f event.Finding) {
+	if p.js != nil {
+		p.js.Finding(f)
+	}
+	if p.text != nil {
+		p.text.Finding(f)
+	}
+}
+func (p printer) Suggestion(fp string, s *event.Suggestion) {
+	if p.js != nil {
+		p.js.Suggestion(fp, s)
+	}
+	if p.text != nil {
+		p.text.Suggestion(fp, s)
+	}
+}
+func (p printer) Summary(s *report.Summary) {
+	if p.js != nil {
+		p.js.Summary(s)
+	}
+	if p.text != nil {
+		p.text.Summary(s)
+	}
+}
+
+func colorOK(w *os.File, noColor bool) bool {
+	return !noColor && os.Getenv("NO_COLOR") == "" && isatty.IsTerminal(w.Fd())
+}
+
+func proxyCmd(args []string) int {
+	var f flags
+	fs := newFlagSet("n1scan", &f, false)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	opts, err := baseOptions(&f)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+		return 2
+	}
+	opts.Upstream = f.upstream
+	opts.UpstreamSSL = f.upstreamSSL
+	if f.dsn != "" {
+		rw, err := app.RewriteDSN(f.dsn, f.listen)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "n1scan: --dsn:", err)
+			return 2
+		}
+		if opts.Upstream == "" {
+			opts.Upstream = rw.Upstream
+		}
+		if opts.UpstreamSSL == "" {
+			opts.UpstreamSSL = rw.UpstreamSSL
+		}
+		if !f.noExplain {
+			opts.DSN = rw.ExplainDSN
+		}
+	}
+	if opts.Upstream == "" {
+		opts.Upstream = "127.0.0.1:5432"
+	}
+
+	useTUI := !f.jsonOut && !f.logMode && isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stdin.Fd())
+	if useTUI {
+		return runTUI(opts, &f)
+	}
+
+	var p printer
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	opts.Logf = logger.Printf
+	if f.jsonOut {
+		p.js = report.NewJSON(os.Stdout, f.jsonQueries)
+	} else {
+		p.text = report.NewText(os.Stdout, colorOK(os.Stdout, f.noColor))
+	}
+	a, err := app.Start(opts, p)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "n1scan %s listening on %s -> %s (explain: %s). Ctrl+C to stop.\n", version, a.Addr(), opts.Upstream, onOff(opts.DSN != ""))
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	select {
+	case <-sig:
+	case err := <-a.Served():
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "n1scan:", err)
+		}
+	}
+	a.Stop()
+	p.Summary(a.Summary)
+	if f.ci && a.Summary.NPlusOneCount() > 0 {
+		return 1
+	}
+	return 0
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off (pass --dsn to get index suggestions)"
+}
+
+func runTUI(opts app.Options, f *flags) int {
+	header := fmt.Sprintf("%s → %s", opts.Listen, opts.Upstream)
+	prog, sink := tui.New(header)
+	logBuf := &lineBuf{}
+	opts.Logf = func(format string, args ...any) { fmt.Fprintf(logBuf, format+"\n", args...) }
+	a, err := app.Start(opts, sink)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+		return 1
+	}
+	if _, err := prog.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+	}
+	a.Stop()
+	report.NewText(os.Stdout, colorOK(os.Stdout, f.noColor)).Summary(a.Summary)
+	if s := logBuf.String(); s != "" {
+		fmt.Fprint(os.Stderr, s)
+	}
+	if f.ci && a.Summary.NPlusOneCount() > 0 {
+		return 1
+	}
+	return 0
+}
+
+type lineBuf struct{ strings.Builder }
+
+func runCmd(args []string) int {
+	var f flags
+	fs := newFlagSet("n1scan run", &f, true)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "n1scan run: missing command, e.g. n1scan run -- npm test")
+		return 2
+	}
+	opts, err := baseOptions(&f)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+		return 2
+	}
+	src := f.dsn
+	if src == "" {
+		src = os.Getenv(f.envVar)
+	}
+	if src == "" {
+		fmt.Fprintf(os.Stderr, "n1scan run: $%s is empty; set it or pass --dsn\n", f.envVar)
+		return 2
+	}
+	// pick a free port when the default one is taken
+	if f.listen == "127.0.0.1:5433" {
+		if ln, err := net.Listen("tcp", f.listen); err == nil {
+			ln.Close()
+		} else {
+			opts.Listen = "127.0.0.1:0"
+		}
+	}
+	rw, err := app.RewriteDSN(src, opts.Listen)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "n1scan run: $%s: %v\n", f.envVar, err)
+		return 2
+	}
+	opts.Upstream = rw.Upstream
+	if f.upstream != "" {
+		opts.Upstream = f.upstream
+	}
+	opts.UpstreamSSL = rw.UpstreamSSL
+	if f.upstreamSSL != "" {
+		opts.UpstreamSSL = f.upstreamSSL
+	}
+	if !f.noExplain {
+		opts.DSN = rw.ExplainDSN
+	}
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	opts.Logf = logger.Printf
+
+	var p printer
+	if f.jsonOut {
+		p.js = report.NewJSON(os.Stdout, f.jsonQueries)
+	} else {
+		p.text = report.NewText(os.Stderr, colorOK(os.Stderr, f.noColor))
+	}
+	a, err := app.Start(opts, p)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "n1scan:", err)
+		return 1
+	}
+	if opts.Listen != a.Addr() {
+		rw, _ = app.RewriteDSN(src, a.Addr())
+	}
+
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if f.jsonOut {
+		cmd.Stdout = os.Stderr // keep stdout for JSON
+	}
+	cmd.Env = append(os.Environ(), f.envVar+"="+rw.ClientDSN, "N1SCAN=1")
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	go func() {
+		for range sig {
+			// the child gets the console's Ctrl+C too; just keep running
+		}
+	}()
+	runErr := cmd.Run()
+	signal.Stop(sig)
+	a.Stop()
+	p.Summary(a.Summary)
+
+	code := 0
+	var ee *exec.ExitError
+	switch {
+	case errors.As(runErr, &ee):
+		code = ee.ExitCode()
+	case runErr != nil:
+		fmt.Fprintln(os.Stderr, "n1scan run:", runErr)
+		code = 127
+	}
+	if code == 0 && f.ci && a.Summary.NPlusOneCount() > 0 {
+		fmt.Fprintln(os.Stderr, "n1scan: failing because N+1 queries were found (--ci)")
+		code = 1
+	}
+	return code
+}
+
+var _ io.Writer = (*lineBuf)(nil)
