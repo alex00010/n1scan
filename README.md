@@ -9,19 +9,23 @@ n1scan is a small local proxy. Point your app at it instead of at Postgres; it f
 
 ```text
 $ n1scan run -- npm run demo
-N+1 01:15:37 conn 1: same query 5+ times in 34.7ms
+N+1 01:50:05 conn 1: same query 5+ times in 31.6ms
     SELECT COUNT(*) AS "_count$_all" FROM (SELECT "public"."posts"."id" FROM "public"."posts" WHERE "public"."posts"."author_id" = $1 OFFSET $2) AS "sub"
+    after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE 1=1 ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
     params: 1, 0 … 5, 0
     index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
     sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition
-slow: 50 authors in 456 ms
+slow: 50 authors in 417 ms
 
-n1scan summary: 51 queries on 1 connections in 990.0ms
+n1scan summary: 51 queries on 1 connections in 930.6ms
 
-  1. N+1  50 executions in 1 burst(s), largest 50, 266.2ms spent
+  1. N+1  50 executions in 1 burst(s), largest 50, 252.2ms spent
      select count(*) as "_count$_all" from(select "public"."posts"."id" from "public"."posts" where "public"."posts"."author_id" = ? offset ?) as "sub"
+     after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE 1=1 ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
      index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
 ```
+
+`after:` is the statement that ran on the same connection just before the loop started, usually the "1" of the N+1: the query whose rows your code iterates over. It is the quickest way to find the loop in your code.
 
 That is real output from the [Prisma example](examples/prisma-blog): a loop of `prisma.post.count()` calls that looks harmless in code. With the suggested index the same endpoint went from ~370 ms to ~118 ms on a laptop; the real fix (`include: { _count: … }`) makes it one query.
 
@@ -90,7 +94,7 @@ The live screen shows findings (worst first), the selected finding's first/last 
 1. **Proxy.** n1scan answers the client's SSL request with "no", so local clients talk plain text to it, and opens its own connection to the server (with TLS if the server wants it). Every message is forwarded unchanged; decoding happens on a copy. If decoding ever fails, the connection falls back to raw byte copying: n1scan should never be the reason a query fails.
 2. **Protocol tracking.** Simple queries (`Q`, split at top-level semicolons) and the extended protocol (`Parse`/`Bind`/`Execute`/`Sync`, including pipelining and errors in the middle of a pipeline) are matched with the server's `CommandComplete`/`ErrorResponse`/`ReadyForQuery` to get each statement's text, parameters and duration.
 3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = 42` get the same fingerprint.
-4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1.
+4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
 5. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
 Overhead measured with `pgbench -S` on a Windows laptop, server and proxy on the same machine: about +0.03 ms per query for one client (0.035 → 0.067 ms), zero failed transactions in simple, extended and prepared modes.

@@ -121,3 +121,32 @@ func TestSweep(t *testing.T) {
 		t.Fatalf("not closed: %+v", r.fs)
 	}
 }
+
+func TestParentQuery(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Millisecond) }
+	d.Observe(q(1, "BEGIN", 0, at(0)))
+	d.Observe(q(1, "SELECT * FROM authors LIMIT 50", 0, at(1)))
+	// two interleaved loop bodies: posts and comments per author
+	for i := 0; i < 6; i++ {
+		d.Observe(q(1, "SELECT * FROM posts WHERE author_id = $1", uint64(i), at(2+2*i)))
+		d.Observe(q(1, "SELECT * FROM comments WHERE author_id = $1", uint64(i), at(3+2*i)))
+	}
+	// another connection's statements are not a parent
+	d.Observe(q(2, "SELECT * FROM unrelated", 0, at(1)))
+	d.Flush()
+	got := map[string]string{}
+	for _, f := range r.fs {
+		got[f.FirstSQL] = f.ParentSQL
+	}
+	for _, child := range []string{"SELECT * FROM posts WHERE author_id = $1", "SELECT * FROM comments WHERE author_id = $1"} {
+		if got[child] != "SELECT * FROM authors LIMIT 50" {
+			t.Errorf("parent of %q = %q", child, got[child])
+		}
+	}
+	d.Forget(1)
+	if len(d.recent[1]) != 0 {
+		t.Error("Forget kept state")
+	}
+}

@@ -79,6 +79,7 @@ type row struct {
 	kind       string
 	fp         string
 	example    string
+	parent     string
 	params     []string
 	lastParams []string
 	count      int // executions over all bursts
@@ -163,7 +164,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		f := event.Finding(msg)
 		r := m.rows[f.Fingerprint]
 		if r == nil {
-			r = &row{fp: f.Fingerprint, example: f.FirstSQL, params: f.FirstParams}
+			r = &row{fp: f.Fingerprint, example: f.FirstSQL, params: f.FirstParams, parent: f.ParentSQL}
 			m.rows[f.Fingerprint] = r
 			m.order = append(m.order, f.Fingerprint)
 		}
@@ -309,6 +310,10 @@ func (m *Model) View() string {
 		b.WriteString("\n" + section.Render("Selected") + "\n")
 		b.WriteString("  " + report.Short(r.example, max(20, w-4)) + "\n")
 		used += 3
+		if r.parent != "" {
+			b.WriteString(dim.Render("  after "+report.Short(r.parent, max(20, w-10))) + "\n")
+			used++
+		}
 		if len(r.params) > 0 {
 			b.WriteString(dim.Render(fmt.Sprintf("  params %s … %s", strings.Join(r.params, ", "), strings.Join(r.lastParams, ", "))) + "\n")
 			used++

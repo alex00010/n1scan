@@ -38,6 +38,7 @@ type burst struct {
 	values   map[uint64]struct{}
 	lastEnd  time.Time
 	reported bool
+	before   []recentQ // statements seen on the connection before the burst began
 }
 
 // Detector is safe for concurrent use.
@@ -47,8 +48,13 @@ type Detector struct {
 
 	mu     sync.Mutex
 	bursts map[key]*burst
+	recent map[int64][]recentQ // last statements per connection, newest last
 	nextID int64
 }
+
+type recentQ struct{ fp, sql string }
+
+const recentKeep = 8
 
 // New returns a detector that calls notify when a burst crosses the threshold
 // (Final=false) and again when it ends (Final=true).
@@ -62,7 +68,7 @@ func New(cfg Config, notify func(event.Finding)) *Detector {
 	if cfg.Scope == "" {
 		cfg.Scope = ScopeConn
 	}
-	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}}
+	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}, recent: map[int64][]recentQ{}}
 }
 
 var skipFirstWord = map[string]bool{
@@ -127,8 +133,10 @@ func (d *Detector) Observe(q event.Query) {
 			FirstParams: q.Params,
 			First:       q.Start,
 		}
+		b.before = append([]recentQ(nil), d.recent[q.ConnID]...)
 		d.bursts[k] = b
 	}
+	d.remember(q)
 	b.f.Count++
 	b.f.LastSQL = q.SQL
 	b.f.LastParams = q.Params
@@ -147,12 +155,53 @@ func (d *Detector) Observe(q event.Query) {
 		if b.f.Kind == event.KindNPlusOne || d.cfg.Duplicates {
 			d.nextID++
 			b.f.ID = d.nextID
+			b.f.ParentSQL = d.parentLocked(b, q.ConnID)
 			b.reported = true
 			out = append(out, b.f)
 		}
 	}
 	d.mu.Unlock()
 	d.send(out)
+}
+
+// parentLocked returns the statement that ran on the same connection just
+// before this burst started and is not itself part of an open burst there:
+// usually the "1" of the N+1, the query whose rows the loop iterates over.
+func (d *Detector) parentLocked(b *burst, conn int64) string {
+	for i := len(b.before) - 1; i >= 0; i-- {
+		r := b.before[i]
+		if r.fp == b.f.Fingerprint {
+			continue
+		}
+		k := key{fp: r.fp}
+		if d.cfg.Scope != ScopeGlobal {
+			k.conn = conn
+		}
+		if sib := d.bursts[k]; sib != nil && sib.f.Count > 1 {
+			continue // a sibling loop body, not the parent
+		}
+		return r.sql
+	}
+	return ""
+}
+
+func (d *Detector) remember(q event.Query) {
+	rs := d.recent[q.ConnID]
+	if n := len(rs); n > 0 && rs[n-1].fp == q.Fingerprint {
+		return
+	}
+	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL})
+	if len(rs) > recentKeep {
+		rs = rs[len(rs)-recentKeep:]
+	}
+	d.recent[q.ConnID] = rs
+}
+
+// Forget drops what the detector remembers about a closed connection.
+func (d *Detector) Forget(conn int64) {
+	d.mu.Lock()
+	delete(d.recent, conn)
+	d.mu.Unlock()
 }
 
 func kindOf(distinct int) string {

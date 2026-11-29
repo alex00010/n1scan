@@ -34,6 +34,7 @@ type Finding struct {
 	ConnID      int64         `json:"conn"`
 	Fingerprint string        `json:"fingerprint"`
 	FirstSQL    string        `json:"first_sql"`
+	ParentSQL   string        `json:"parent_sql,omitempty"` // statement that ran just before the burst (the "1")
 	LastSQL     string        `json:"last_sql"`
 	FirstParams []string      `json:"first_params,omitempty"`
 	LastParams  []string      `json:"last_params,omitempty"`

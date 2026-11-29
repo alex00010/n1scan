@@ -19,6 +19,7 @@ type Entry struct {
 	Kind        string            `json:"kind"`
 	Fingerprint string            `json:"fingerprint"`
 	Example     string            `json:"example_sql"`
+	Parent      string            `json:"parent_sql,omitempty"`
 	Params      []string          `json:"example_params,omitempty"`
 	Bursts      int               `json:"bursts"`
 	Executions  int               `json:"executions"`
@@ -54,7 +55,7 @@ func (s *Summary) AddFinding(f event.Finding) {
 	defer s.mu.Unlock()
 	e := s.entries[f.Fingerprint]
 	if e == nil {
-		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams}
+		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams, Parent: f.ParentSQL}
 		s.entries[f.Fingerprint] = e
 		s.order = append(s.order, f.Fingerprint)
 	}
@@ -184,6 +185,9 @@ func (t *Text) Finding(f event.Finding) {
 		label, code = "DUPLICATE", "1;33"
 	}
 	fmt.Fprintf(t.w, "%s %s conn %d: same query %d+ times in %s\n    %s\n", t.c(code, label), time.Now().Format("15:04:05"), f.ConnID, f.Count, Dur(f.Span), Short(f.FirstSQL, 200))
+	if f.ParentSQL != "" {
+		fmt.Fprintf(t.w, "    %s %s\n", t.c("2", "after:"), Short(f.ParentSQL, 200))
+	}
 	if len(f.FirstParams) > 0 {
 		fmt.Fprintf(t.w, "    params: %s … %s\n", strings.Join(f.FirstParams, ", "), strings.Join(f.LastParams, ", "))
 	}
@@ -218,6 +222,9 @@ func (t *Text) Summary(s *Summary) {
 			label, code = "DUPLICATE", "1;33"
 		}
 		fmt.Fprintf(t.w, "\n  %d. %s  %d executions in %d burst(s), largest %d, %s spent\n     %s\n", i+1, t.c(code, label), e.Executions, e.Bursts, e.MaxBurst, Dur(e.Total), Short(e.Fingerprint, 300))
+		if e.Parent != "" {
+			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "after:"), Short(e.Parent, 300))
+		}
 		if e.Suggestion != nil && e.Suggestion.DDL != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("1;32", "index:"), e.Suggestion.DDL)
 		}

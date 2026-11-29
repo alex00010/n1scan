@@ -133,6 +133,8 @@ func (a *App) Stop() {
 func (a *App) onConn(id int64, open bool, params map[string]string) {
 	if open {
 		a.Summary.AddConn()
+	} else {
+		a.det.Forget(id)
 	}
 	for _, s := range a.sinks {
 		s.Conn(id, open, params)
