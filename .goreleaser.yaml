@@ -1,0 +1,43 @@
+# GoReleaser v2 config. Release with: git tag vX.Y.Z && goreleaser release --clean
+version: 2
+
+project_name: n1scan
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/n1scan
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+
+# Uncomment once the tap / bucket repositories exist.
+# brews:
+#   - repository: { owner: alex00010, name: homebrew-tap }
+#     homepage: https://github.com/alex00010/n1scan
+#     description: Find N+1 queries by watching PostgreSQL traffic
+#     license: MIT
+# scoops:
+#   - repository: { owner: alex00010, name: scoop-bucket }
+#     homepage: https://github.com/alex00010/n1scan
+#     description: Find N+1 queries by watching PostgreSQL traffic
+#     license: MIT

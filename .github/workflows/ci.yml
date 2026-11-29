@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      N1SCAN_TEST_UPSTREAM: 127.0.0.1:5432
+      N1SCAN_TEST_PASSWORD: postgres
+      N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Demo database
+        run: |
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE n1demo"
+          psql -h 127.0.0.1 -U postgres -d n1demo -f testdata/demo.sql
+          psql -h 127.0.0.1 -U postgres -d n1demo -c 'CREATE TABLE "Post"(id serial primary key, "authorId" int, title varchar(50)); INSERT INTO "Post"("authorId", title) SELECT g % 100, $$t$$ || g FROM generate_series(1, 5000) g; ANALYZE "Post";'
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go build -o n1scan ./cmd/n1scan
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Client dependencies
+        run: |
+          (cd clients/node && npm ci && npx prisma generate)
+          (cd clients/prisma7 && npm ci && npx prisma generate)
+          (cd clients/go && go build -o goclient .)
+          python -m venv clients/python/.venv
+          clients/python/.venv/bin/pip install "psycopg[binary]" sqlalchemy asyncpg django
+      - name: Client matrix
+        run: node clients/matrix.mjs
+        env:
+          N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo

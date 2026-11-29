@@ -1,0 +1,20 @@
+{
+  "name": "n1scan-prisma-blog",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "postinstall": "prisma generate",
+    "start": "node server.ts",
+    "demo": "node demo.ts slow",
+    "demo:fast": "node demo.ts fast"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "prisma": "7.10.1"
+  }
+}
