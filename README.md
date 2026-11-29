@@ -33,16 +33,11 @@ n1scan sits on the wire, so it works the same for Prisma, Drizzle, SQLAlchemy, D
 
 ## Install
 
-> The repository is not published yet. Until it is, build from source with Go 1.25+:
-> `go build -o n1scan ./cmd/n1scan`
-
-Once released:
+Download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases), or with Go 1.25+:
 
 ```sh
 go install github.com/alex00010/n1scan/cmd/n1scan@latest
 ```
-
-Prebuilt binaries for Linux, macOS and Windows will be on the Releases page (built with GoReleaser, see `.goreleaser.yaml`).
 
 ## Use
 
