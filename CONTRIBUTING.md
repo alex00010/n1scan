@@ -2,6 +2,8 @@
 
 Thanks for looking. Issues and pull requests are welcome; small focused PRs are easiest to review.
 
+**New here?** Pick an issue labelled `good first issue`, leave a comment saying you are on it, and open a draft PR early if you want feedback. You can expect a first reply within two days. Every contributor is credited in the release notes.
+
 ## Layout
 
 | Path | What |
@@ -30,14 +32,16 @@ Unit tests need nothing:
 go test ./...
 ```
 
-Integration tests need a PostgreSQL 16+ server and the demo schema:
+Integration tests need a PostgreSQL 16+ server with the demo schema. With Docker:
 
 ```sh
-createdb n1demo && psql n1demo -f testdata/demo.sql
-export N1SCAN_TEST_UPSTREAM=127.0.0.1:5432 N1SCAN_TEST_PASSWORD=yourpassword
-export N1SCAN_TEST_DSN=postgres://postgres:yourpassword@127.0.0.1:5432/n1demo
+docker compose up -d
+export N1SCAN_TEST_UPSTREAM=127.0.0.1:55432 N1SCAN_TEST_PASSWORD=postgres
+export N1SCAN_TEST_DSN=postgres://postgres:postgres@127.0.0.1:55432/n1demo
 go test -race ./...
 ```
+
+Without Docker, load `testdata/demo.sql` and `testdata/explain.sql` into a database called `n1demo` and point the variables at it.
 
 The client matrix runs every driver/ORM scenario straight and through the proxy:
 

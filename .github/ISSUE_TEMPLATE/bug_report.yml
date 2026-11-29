@@ -1,0 +1,30 @@
+name: Bug report
+description: n1scan broke a connection, missed an N+1, or reported a false one
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, what you got. Paste the n1scan output.
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client / ORM and version
+      placeholder: "Prisma 7.10 with adapter-pg, psycopg 3.3, pgx 5.13, ..."
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: n1scan, PostgreSQL and OS versions
+      placeholder: "n1scan 0.1.0, PostgreSQL 17, macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest way to reproduce
+      description: A few lines of code or SQL are perfect. Remove passwords and real data.

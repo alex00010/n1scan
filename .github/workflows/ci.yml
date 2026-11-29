@@ -33,7 +33,7 @@ jobs:
         run: |
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE n1demo"
           psql -h 127.0.0.1 -U postgres -d n1demo -f testdata/demo.sql
-          psql -h 127.0.0.1 -U postgres -d n1demo -c 'CREATE TABLE "Post"(id serial primary key, "authorId" int, title varchar(50)); INSERT INTO "Post"("authorId", title) SELECT g % 100, $$t$$ || g FROM generate_series(1, 5000) g; ANALYZE "Post";'
+          psql -h 127.0.0.1 -U postgres -d n1demo -f testdata/explain.sql
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - run: go build -o n1scan ./cmd/n1scan

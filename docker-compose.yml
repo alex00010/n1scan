@@ -1,0 +1,16 @@
+# Development database for the integration tests and the client matrix:
+#   docker compose up -d
+#   export N1SCAN_TEST_UPSTREAM=127.0.0.1:55432 N1SCAN_TEST_PASSWORD=postgres
+#   export N1SCAN_TEST_DSN=postgres://postgres:postgres@127.0.0.1:55432/n1demo
+#   go test ./...
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: n1demo
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - ./testdata/demo.sql:/docker-entrypoint-initdb.d/01-demo.sql:ro
+      - ./testdata/explain.sql:/docker-entrypoint-initdb.d/02-explain.sql:ro
