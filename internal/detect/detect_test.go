@@ -1,0 +1,123 @@
+package detect
+
+import (
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/fingerprint"
+)
+
+type rec struct{ fs []event.Finding }
+
+func (r *rec) add(f event.Finding) { r.fs = append(r.fs, f) }
+
+func q(conn int64, sql string, vkey uint64, at time.Time) event.Query {
+	return event.Query{ConnID: conn, SQL: sql, Fingerprint: fingerprint.Fingerprint(sql), ValuesKey: vkey, Start: at, Duration: time.Millisecond}
+}
+
+var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func TestNPlusOneBurst(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	d.Observe(q(1, "SELECT * FROM posts", 0, t0))
+	for i := 0; i < 10; i++ {
+		d.Observe(q(1, "SELECT * FROM users WHERE id = $1", uint64(i), t0.Add(time.Duration(i+1)*2*time.Millisecond)))
+	}
+	if len(r.fs) != 1 || r.fs[0].Kind != event.KindNPlusOne || r.fs[0].Count != 5 || r.fs[0].Final {
+		t.Fatalf("want one non-final n+1 at count 5, got %+v", r.fs)
+	}
+	d.Flush()
+	if len(r.fs) != 2 || !r.fs[1].Final || r.fs[1].Count != 10 || r.fs[1].Distinct != 10 || r.fs[1].ID != r.fs[0].ID {
+		t.Fatalf("final: %+v", r.fs)
+	}
+	if r.fs[1].Total != 10*time.Millisecond {
+		t.Errorf("total = %v", r.fs[1].Total)
+	}
+}
+
+func TestBelowThresholdAndGap(t *testing.T) {
+	r := &rec{}
+	d := New(Config{Threshold: 5, Gap: 100 * time.Millisecond}, r.add)
+	// 4 quick ones, a long pause, 4 more: never 5 in one burst
+	for i := 0; i < 4; i++ {
+		d.Observe(q(1, "SELECT * FROM users WHERE id = 1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	for i := 0; i < 4; i++ {
+		d.Observe(q(1, "SELECT * FROM users WHERE id = 1", uint64(i), t0.Add(time.Second+time.Duration(i)*time.Millisecond)))
+	}
+	d.Flush()
+	if len(r.fs) != 0 {
+		t.Fatalf("want nothing, got %+v", r.fs)
+	}
+}
+
+func TestScope(t *testing.T) {
+	for _, tc := range []struct {
+		scope string
+		want  int
+	}{{ScopeConn, 0}, {ScopeGlobal, 1}} {
+		r := &rec{}
+		d := New(Config{Scope: tc.scope}, r.add)
+		for i := 0; i < 6; i++ {
+			d.Observe(q(int64(i%3), "SELECT * FROM users WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+		}
+		if len(r.fs) != tc.want {
+			t.Errorf("scope %s: got %d findings", tc.scope, len(r.fs))
+		}
+	}
+}
+
+func TestDuplicatesAndSkips(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	for i := 0; i < 6; i++ {
+		at := t0.Add(time.Duration(i) * time.Millisecond)
+		d.Observe(q(1, "SELECT * FROM settings WHERE k = 'a'", 7, at))
+		d.Observe(q(1, "BEGIN", 0, at))
+		d.Observe(q(1, "SELECT 1", uint64(i), at))
+	}
+	d.Flush()
+	if len(r.fs) != 0 {
+		t.Fatalf("duplicates disabled: got %+v", r.fs)
+	}
+	r = &rec{}
+	d = New(Config{Duplicates: true}, r.add)
+	for i := 0; i < 6; i++ {
+		d.Observe(q(1, "SELECT * FROM settings WHERE k = 'a'", 7, t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	d.Flush()
+	if len(r.fs) != 2 || r.fs[0].Kind != event.KindDuplicate {
+		t.Fatalf("got %+v", r.fs)
+	}
+}
+
+func TestIgnore(t *testing.T) {
+	r := &rec{}
+	d := New(Config{Ignore: []*regexp.Regexp{regexp.MustCompile(`from users`)}}, r.add)
+	for i := 0; i < 6; i++ {
+		d.Observe(q(1, "SELECT * FROM users WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	d.Flush()
+	if len(r.fs) != 0 {
+		t.Fatal("ignored fingerprint reported")
+	}
+}
+
+func TestSweep(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	for i := 0; i < 5; i++ {
+		d.Observe(q(1, "SELECT * FROM users WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	d.Sweep(t0.Add(50 * time.Millisecond))
+	if len(r.fs) != 1 {
+		t.Fatalf("closed too early: %+v", r.fs)
+	}
+	d.Sweep(t0.Add(time.Second))
+	if len(r.fs) != 2 || !r.fs[1].Final {
+		t.Fatalf("not closed: %+v", r.fs)
+	}
+}

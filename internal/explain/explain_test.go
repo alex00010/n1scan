@@ -1,0 +1,82 @@
+package explain
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestFilterColumns(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+		ok   bool
+	}{
+		{"(posts.author_id = $1)", []string{"author_id"}, true},
+		{`("Post"."authorId" = $1)`, []string{`"authorId"`}, true},
+		{`(("Post"."authorId" > 5) AND (("Post".title)::text = $1))`, []string{"title", `"authorId"`}, true},
+		{`("Post"."authorId" = ANY ($1))`, []string{`"authorId"`}, true},
+		{"((a = 1) OR (b = 2))", nil, false},
+		{"(lower(email) = $1)", nil, true},
+		{"(status <> 'x'::text)", nil, true},
+		{"((t.created_at >= $1) AND (t.user_id = 4))", []string{"user_id", "created_at"}, true},
+	}
+	for _, c := range cases {
+		got, ok := FilterColumns(c.in)
+		if ok != c.ok || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %q %v want %q %v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestSeqScans(t *testing.T) {
+	plan := `[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"Seq Scan","Relation Name":"posts","Schema":"public","Alias":"p","Filter":"(p.author_id = $1)","Plan Rows":100}]}}]`
+	s, err := SeqScans([]byte(plan))
+	if err != nil || len(s) != 1 || s[0].Relation != "posts" || s[0].Filter != "(p.author_id = $1)" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestExplainable(t *testing.T) {
+	for q, want := range map[string]bool{
+		"SELECT * FROM posts WHERE id = $1":              true,
+		"WITH x AS (SELECT 1) SELECT * FROM x":           true,
+		"UPDATE posts SET a = 1":                         false,
+		"SELECT * FROM t FOR UPDATE":                     false,
+		"SELECT 1; DROP TABLE x":                         false,
+		"WITH d AS (DELETE FROM t RETURNING *) SELECT 1": false,
+		"SELECT * INTO newt FROM t":                      false,
+	} {
+		if got := Explainable(q); got != want {
+			t.Errorf("%q: got %v", q, got)
+		}
+	}
+}
+
+// Needs N1SCAN_TEST_DSN pointing at a database with the demo schema
+// (authors/posts, see testdata/demo.sql).
+func TestSuggestLive(t *testing.T) {
+	dsn := os.Getenv("N1SCAN_TEST_DSN")
+	if dsn == "" {
+		t.Skip("N1SCAN_TEST_DSN not set")
+	}
+	e := New(Config{DSN: dsn})
+	defer e.Close()
+	s, err := e.Suggest(context.Background(), "SELECT * FROM posts WHERE author_id = $1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.posts (author_id);" {
+		t.Fatalf("got %+v", s)
+	}
+	s, err = e.Suggest(context.Background(), "SELECT * FROM authors WHERE id = 5")
+	if err != nil || s != nil {
+		t.Fatalf("primary key lookup should not suggest: %+v %v", s, err)
+	}
+	s, err = e.Suggest(context.Background(), `SELECT id FROM "Post" WHERE "authorId" = $1`)
+	if err != nil || s == nil || !strings.Contains(s.DDL, `("authorId")`) {
+		t.Fatalf("camelCase: %+v %v", s, err)
+	}
+}

@@ -1,0 +1,10 @@
+/n1scan
+/n1scan.exe
+/dist/
+*.test
+node_modules/
+__pycache__/
+.venv/
+/clients/**/.env
+/clients/**/generated/
+/clients/**/db.sqlite3
