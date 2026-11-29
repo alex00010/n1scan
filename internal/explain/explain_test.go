@@ -78,6 +78,18 @@ func TestSuggestLive(t *testing.T) {
 	if err != nil || s != nil {
 		t.Fatalf("primary key lookup should not suggest: %+v %v", s, err)
 	}
+	// a table that was never analyzed (reltuples = -1)
+	if _, err := e.conn.Exec(context.Background(), "SET default_transaction_read_only = off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.conn.Exec(context.Background(), "DROP TABLE IF EXISTS n1_fresh; CREATE TABLE n1_fresh AS SELECT g AS id, g % 10 AS k FROM generate_series(1, 5000) g"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.conn.Exec(context.Background(), "DROP TABLE IF EXISTS n1_fresh")
+	s, err = e.Suggest(context.Background(), "SELECT * FROM n1_fresh WHERE k = $1")
+	if err != nil || s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.n1_fresh (k);" {
+		t.Fatalf("unanalyzed table: %+v %v", s, err)
+	}
 	s, err = e.Suggest(context.Background(), `SELECT id FROM "Post" WHERE "authorId" = $1`)
 	if err != nil || s == nil || !strings.Contains(s.DDL, `("authorId")`) {
 		t.Fatalf("camelCase: %+v %v", s, err)

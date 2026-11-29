@@ -176,6 +176,16 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 		if err != nil {
 			return nil, err
 		}
+		if rows < 0 {
+			// never vacuumed/analyzed (common right after loading dev data):
+			// count up to MinRows rows, which stays cheap on any table size
+			var n float64
+			err := tx.QueryRow(ctx, fmt.Sprintf("SELECT count(*)::float8 FROM (SELECT 1 FROM %s LIMIT %d) s", rel, int64(e.cfg.MinRows))).Scan(&n)
+			if err != nil {
+				return nil, err
+			}
+			rows = n
+		}
 		if rows < e.cfg.MinRows {
 			continue
 		}

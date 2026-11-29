@@ -45,6 +45,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Client dependencies
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo
         run: |
           (cd clients/node && npm ci && npx prisma generate)
           (cd clients/prisma7 && npm ci && npx prisma generate)

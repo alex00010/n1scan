@@ -129,6 +129,10 @@ func (t *tracker) client(f pgwire.Frame) {
 		t.push(item{kind: itemExec, sql: p.sql, params: p.params, vkey: p.vkey, sent: now})
 	case 'S':
 		t.push(item{kind: itemSync, sent: now})
+	case 'F':
+		// FunctionCall: answered with FunctionCallResponse + ReadyForQuery,
+		// so it needs a queue entry for that ReadyForQuery to consume.
+		t.push(item{kind: itemSync, sent: now})
 	case 'C':
 		kind, name := pgwire.DecodeClose(f.Body())
 		if kind == 'S' {

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alex00010/n1scan/internal/app"
@@ -281,7 +282,24 @@ func runTUI(opts app.Options, f *flags) int {
 	return 0
 }
 
-type lineBuf struct{ strings.Builder }
+// lineBuf collects log lines from proxy goroutines while the live screen owns
+// the terminal.
+type lineBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lineBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lineBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
 
 func runCmd(args []string) int {
 	var f flags
