@@ -22,7 +22,7 @@ jobs:
     env:
       N1SCAN_TEST_UPSTREAM: 127.0.0.1:5432
       N1SCAN_TEST_PASSWORD: postgres
-      N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo
+      N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
@@ -56,4 +56,4 @@ jobs:
       - name: Client matrix
         run: node clients/matrix.mjs
         env:
-          N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo
+          N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
