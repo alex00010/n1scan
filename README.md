@@ -62,6 +62,39 @@ n1scan run --ci -- npm test
 
 Exits with status 1 when an N+1 pattern was found (and the command itself succeeded). Add `--json` for machine-readable output.
 
+A minimal GitHub Actions workflow with a Postgres service, installed from source, looks like this:
+
+```yaml
+name: n1scan
+
+on: [pull_request]
+
+jobs:
+  n1scan:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/app?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: Install n1scan
+        run: go install github.com/alex00010/n1scan/cmd/n1scan@latest
+      - name: Run the suite under n1scan
+        run: n1scan run --ci -- npm test
+```
+
+`run` rewrites `$DATABASE_URL` for the child process and also uses it for the read-only `EXPLAIN` that produces index suggestions, so no `--dsn` is needed here. Point the app at another variable with `--env NAME`.
+
 ### Live screen
 
 ```sh
