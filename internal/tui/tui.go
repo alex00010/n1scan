@@ -19,6 +19,7 @@ import (
 type Sink struct {
 	mu      sync.Mutex
 	prog    *tea.Program
+	direct  func(tea.Msg) // headless mode
 	pending []event.Query
 }
 
@@ -47,9 +48,11 @@ func (s *Sink) Suggestion(fp string, sg *event.Suggestion) {
 
 func (s *Sink) send(m tea.Msg) {
 	s.mu.Lock()
-	p := s.prog
+	p, d := s.prog, s.direct
 	s.mu.Unlock()
-	if p != nil {
+	if d != nil {
+		d(m)
+	} else if p != nil {
 		p.Send(m)
 	}
 }
@@ -81,6 +84,8 @@ type row struct {
 	count      int // executions over all bursts
 	bursts     int
 	live       int // count of the open burst
+	liveTotal  time.Duration
+	liveSince  time.Time
 	total      time.Duration
 	last       time.Time
 	sugg       *event.Suggestion
@@ -175,8 +180,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			r.bursts++
 			r.total += f.Total
 			r.live = 0
+			r.liveTotal = 0
 		} else {
 			r.live = f.Count
+			r.liveTotal = f.Total
+			r.liveSince = f.Last
 		}
 		m.sortRows()
 	case suggestionMsg:
@@ -186,6 +194,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		qs := m.sink.drain()
 		m.queries += len(qs)
+		for _, q := range qs {
+			if r := m.rows[q.Fingerprint]; r != nil && r.live > 0 && q.Start.After(r.liveSince) {
+				r.live++
+				r.liveTotal += q.Duration
+				r.liveSince = q.Start
+			}
+		}
 		if !m.paused {
 			m.recent = append(m.recent, qs...)
 			if len(m.recent) > 200 {
@@ -275,9 +290,9 @@ func (m *Model) View() string {
 		}
 		live := ""
 		if r.live > 0 {
-			live = red.Render(fmt.Sprintf(" +%d live", r.live))
+			live = red.Render(" ● live")
 		}
-		line := fmt.Sprintf(" %s ×%-5d %8s %s%s", label, r.count, report.Dur(r.total), report.Short(fp, max(20, w-40)), live)
+		line := fmt.Sprintf(" %s ×%-5d %8s %s%s", label, r.count+r.live, report.Dur(r.total+r.liveTotal), report.Short(fp, max(20, w-44)), live)
 		if i == m.selected {
 			line = selStyle.Render(line)
 		}
@@ -370,4 +385,36 @@ func latencyBar(d, maxDur time.Duration, width int) string {
 		c = "11"
 	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(strings.Repeat("█", n)) + strings.Repeat(" ", width-n)
+}
+
+// Headless drives the model without a terminal, for recordings and tests.
+type Headless struct {
+	mu   sync.Mutex
+	m    *Model
+	sink *Sink
+}
+
+// NewHeadless returns a model of the given size fed by its own sink.
+func NewHeadless(header string, width, height int) *Headless {
+	h := &Headless{}
+	h.sink = &Sink{direct: h.update}
+	h.m = &Model{sink: h.sink, header: header, rows: map[string]*row{}, lastT: time.Now(), started: time.Now(), width: width, height: height}
+	return h
+}
+
+func (h *Headless) update(msg tea.Msg) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.m.Update(msg)
+}
+
+// Sink returns the app.Sink that feeds this model.
+func (h *Headless) Sink() *Sink { return h.sink }
+
+// Frame advances the clock one tick and renders the screen.
+func (h *Headless) Frame() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.m.Update(tickMsg(time.Now()))
+	return h.m.View()
 }
