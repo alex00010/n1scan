@@ -1,5 +1,10 @@
 # n1scan
 
+[![CI](https://github.com/alex00010/n1scan/actions/workflows/ci.yml/badge.svg)](https://github.com/alex00010/n1scan/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/alex00010/n1scan)](https://github.com/alex00010/n1scan/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
+
 **Find N+1 queries by watching your app's PostgreSQL traffic. One binary, no code changes, any language or ORM.**
 
 n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you, live, when the same query shape runs again and again with different values (the N+1 pattern). For each one it runs a read-only `EXPLAIN` and suggests the index that would make it cheap.
@@ -164,6 +169,10 @@ Run it yourself: `node clients/matrix.mjs` (see [CONTRIBUTING.md](CONTRIBUTING.m
 ## Security
 
 n1scan sees every query and parameter, so by default it refuses to listen on anything but loopback. `EXPLAIN` runs in a read-only transaction with a timeout and only for single `SELECT`/`WITH` statements without data-modifying parts. Nothing is sent anywhere; there is no telemetry.
+
+## Contributing
+
+n1scan is young and contributions are very welcome: pick a [good first issue](https://github.com/alex00010/n1scan/labels/good%20first%20issue), add your ORM or framework to the [client matrix](clients/MATRIX-RESULTS.md), or tell us which client it misses in [Discussions](https://github.com/alex00010/n1scan/discussions). `docker compose up` starts the Postgres the tests expect; see [CONTRIBUTING.md](CONTRIBUTING.md) for the rest. Issues and pull requests get an answer within two days.
 
 ## License
 
