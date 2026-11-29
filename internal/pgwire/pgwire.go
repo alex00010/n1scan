@@ -254,3 +254,49 @@ func DecodeError(body []byte) (code, msg string) {
 	}
 	return
 }
+
+// StripChannelBinding removes SCRAM "-PLUS" mechanisms from an
+// AuthenticationSASL message. The proxy terminates the client's connection in
+// plain text while the upstream leg may use TLS; channel binding cannot work
+// across that boundary and libpq refuses a -PLUS offer on a non-TLS
+// connection. Other frames are returned unchanged.
+func StripChannelBinding(f Frame) Frame {
+	if f.Type != 'R' {
+		return f
+	}
+	body := f.Body()
+	if len(body) < 4 || binary.BigEndian.Uint32(body) != 10 {
+		return f
+	}
+	rest := body[4:]
+	var keep []string
+	changed := false
+	for {
+		m, r, ok := cstring(rest)
+		if !ok {
+			return f
+		}
+		if m == "" {
+			break
+		}
+		if len(m) > 5 && m[len(m)-5:] == "-PLUS" {
+			changed = true
+		} else {
+			keep = append(keep, m)
+		}
+		rest = r
+	}
+	if !changed || len(keep) == 0 {
+		return f
+	}
+	nb := []byte{0, 0, 0, 10}
+	for _, m := range keep {
+		nb = append(nb, m...)
+		nb = append(nb, 0)
+	}
+	nb = append(nb, 0)
+	raw := make([]byte, 5, 5+len(nb))
+	raw[0] = 'R'
+	binary.BigEndian.PutUint32(raw[1:], uint32(4+len(nb)))
+	return Frame{Type: 'R', Raw: append(raw, nb...)}
+}

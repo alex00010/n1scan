@@ -22,6 +22,9 @@ func TestFilterColumns(t *testing.T) {
 		{"(lower(email) = $1)", nil, true},
 		{"(status <> 'x'::text)", nil, true},
 		{"((t.created_at >= $1) AND (t.user_id = 4))", []string{"user_id", "created_at"}, true},
+		{"($1 = posts.author_id)", []string{"author_id"}, true},
+		{"((5 < posts.author_id) AND ('x'::text = posts.title))", []string{"title", "author_id"}, true},
+		{"($1 = lower(email))", nil, true},
 	}
 	for _, c := range cases {
 		got, ok := FilterColumns(c.in)

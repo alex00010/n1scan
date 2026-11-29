@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -255,6 +256,7 @@ func SeqScans(planJSON []byte) ([]Scan, error) {
 var (
 	identPart  = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
 	funcBefore = regexp.MustCompile(`[A-Za-z0-9_]\($`)
+	revCondRe  = regexp.MustCompile(`(?:\$\d+|'(?:[^']|'')*'|-?\d+(?:\.\d+)?)(?:::[a-z][a-z ]*(?:\[\])?)?\s*(=|<>|!=|<=|>=|<|>)\s*\(*(` + identPart + `(?:\.` + identPart + `)*)`)
 	condRe     = regexp.MustCompile(`(` + identPart + `(?:\.` + identPart + `)*)\)?(?:::[a-z][a-z ]*(?:\[\])?)?\)?\s*(=|<>|!=|<=|>=|<|>|~~)\s*(?:ANY\s*)?\(?\s*(\$\d+|'|-?\d|NULL|true|false)`)
 )
 
@@ -264,20 +266,36 @@ func FilterColumns(filter string) (cols []string, ok bool) {
 	if strings.Contains(filter, " OR ") {
 		return nil, false
 	}
+	type cond struct {
+		pos     int
+		path    string
+		op      string
+		badPrev bool
+	}
+	var conds []cond
+	for _, ix := range condRe.FindAllStringSubmatchIndex(filter, -1) {
+		conds = append(conds, cond{pos: ix[2], path: filter[ix[2]:ix[3]], op: filter[ix[4]:ix[5]],
+			badPrev: funcBefore.MatchString(filter[:ix[2]])})
+	}
+	for _, ix := range revCondRe.FindAllStringSubmatchIndex(filter, -1) {
+		rest := filter[ix[5]:]
+		conds = append(conds, cond{pos: ix[4], path: filter[ix[4]:ix[5]], op: filter[ix[2]:ix[3]],
+			badPrev: strings.HasPrefix(rest, "(")})
+	}
+	sort.Slice(conds, func(i, j int) bool { return conds[i].pos < conds[j].pos })
 	var eq, rng []string
 	seen := map[string]bool{}
-	for _, ix := range condRe.FindAllStringSubmatchIndex(filter, -1) {
-		m := []string{filter[ix[2]:ix[3]], filter[ix[2]:ix[3]], filter[ix[4]:ix[5]]}
-		if fn := funcBefore.FindString(filter[:ix[2]]); fn != "" {
+	for _, c := range conds {
+		if c.badPrev {
 			continue // expression such as lower(email): needs an expression index
 		}
-		path := splitPath(m[1])
+		path := splitPath(c.path)
 		col := path[len(path)-1]
-		if seen[col] || m[2] == "<>" || m[2] == "!=" {
+		if seen[col] || c.op == "<>" || c.op == "!=" {
 			continue
 		}
 		seen[col] = true
-		if m[2] == "=" {
+		if c.op == "=" {
 			eq = append(eq, col)
 		} else {
 			rng = append(rng, col)

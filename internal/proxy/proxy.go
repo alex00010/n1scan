@@ -227,12 +227,16 @@ func (s *Server) handle(client net.Conn) {
 
 	done := make(chan struct{}, 2)
 	go func() {
-		pump(cr, up, tr, true)
+		pump(cr, up, tr, true, nil)
 		closeWrite(up)
 		done <- struct{}{}
 	}()
 	go func() {
-		pump(bufio.NewReaderSize(up, 64<<10), client, tr, false)
+		var rewrite func(pgwire.Frame) pgwire.Frame
+		if _, isTLS := up.(*tls.Conn); isTLS {
+			rewrite = pgwire.StripChannelBinding
+		}
+		pump(bufio.NewReaderSize(up, 64<<10), client, tr, false, rewrite)
 		closeWrite(client)
 		done <- struct{}{}
 	}()
@@ -257,7 +261,7 @@ func closeWrite(c net.Conn) {
 
 // pump copies frames from r to w, feeding them to the tracker. On any framing
 // problem it forwards what it has and switches to raw copying.
-func pump(r *bufio.Reader, w io.Writer, tr *tracker, fromClient bool) {
+func pump(r *bufio.Reader, w io.Writer, tr *tracker, fromClient bool, rewrite func(pgwire.Frame) pgwire.Frame) {
 	bw := bufio.NewWriterSize(w, 64<<10)
 	defer bw.Flush()
 	for {
@@ -270,6 +274,9 @@ func pump(r *bufio.Reader, w io.Writer, tr *tracker, fromClient bool) {
 				io.Copy(w, r)
 			}
 			return
+		}
+		if rewrite != nil && f.Type == 'R' {
+			f = rewrite(f)
 		}
 		if tr != nil {
 			safe(func() {
