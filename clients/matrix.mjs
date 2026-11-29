@@ -36,6 +36,7 @@ const clients = [
   { name: "node-postgres", lang: "Node", cmd: (m) => ["node", [join(here, "node", "pg.mjs"), m]] },
   { name: "postgres.js", lang: "Node", cmd: (m) => ["node", [join(here, "node", "postgresjs.mjs"), m]] },
   { name: "Prisma 6", lang: "Node", cmd: (m) => ["node", [join(here, "node", "prisma.mjs"), m]] },
+  { name: "Prisma 7 (adapter-pg)", lang: "Node", cmd: (m) => ["node", [join(here, "prisma7", "prisma7.ts"), m], join(here, "prisma7")] },
   { name: "Drizzle", lang: "Node", cmd: (m) => ["node", [join(here, "node", "drizzle.mjs"), m]] },
   { name: "psycopg 3", lang: "Python", cmd: (m) => [py, [join(here, "python", "psycopg3.py"), m]] },
   { name: "SQLAlchemy 2", lang: "Python", cmd: (m) => [py, [join(here, "python", "sqlalchemy_orm.py"), m]] },

@@ -10,3 +10,4 @@ __pycache__/
 /clients/**/db.sqlite3
 /clients/go/goclient
 /clients/go/goclient.exe
+/clients/prisma7/generated/

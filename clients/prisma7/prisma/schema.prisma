@@ -1,0 +1,28 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+  moduleFormat = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Author {
+  id    Int    @id @default(autoincrement())
+  name  String
+  posts Post[]
+
+  @@map("authors")
+}
+
+model Post {
+  id         Int      @id @default(autoincrement())
+  author_id  Int
+  title      String
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  author     Author   @relation(fields: [author_id], references: [id])
+
+  @@map("posts")
+}
