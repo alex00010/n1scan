@@ -111,6 +111,7 @@ func demoFast(ctx context.Context, c *pgx.Conn) error {
 func demoCmd(args []string) int {
 	fs := flag.NewFlagSet("n1scan demo", flag.ContinueOnError)
 	noColor := fs.Bool("no-color", false, "disable colours")
+	forceColor := fs.Bool("color", false, "force colours even when the output is not a terminal (recordings)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), "Usage: n1scan demo\n\nRuns a small app with an N+1 against a simulated PostgreSQL inside this\nbinary, shows what n1scan reports, then runs the fixed version and compares.\nNothing to install, no network.\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -122,7 +123,7 @@ func demoCmd(args []string) int {
 		return 2
 	}
 	out := os.Stdout
-	color := colorOK(out, *noColor)
+	color := colorOK(out, *noColor) || *forceColor
 	bold := func(s string) string {
 		if !color {
 			return s
@@ -137,7 +138,7 @@ func demoCmd(args []string) int {
 	defer fake.Close()
 
 	fmt.Fprintf(out, "%s a small app lists %d authors and how many posts each one has.\n", bold("n1scan demo:"), demoAuthors)
-	fmt.Fprintln(out, "It runs against a simulated PostgreSQL inside this binary: nothing to install, nothing leaves your machine.")
+	fmt.Fprintln(out, "It runs against a simulated PostgreSQL inside this binary: nothing to install, no network.")
 
 	run := func(fn func(context.Context, *pgx.Conn) error, live io.Writer) (*report.Document, time.Duration, error) {
 		var p printer
@@ -192,7 +193,7 @@ func demoCmd(args []string) int {
 	fmt.Fprintf(out, "   page built in %s with %d queries\n\n", report.Dur(fast), after.Queries)
 	report.Compare(before, after, report.CompareOptions{AllowDifferentCommand: true}).WriteText(out)
 
-	fmt.Fprintf(out, "\n%s n1scan run -- npm test   (or pytest, go test ./..., rails test: anything that reads DATABASE_URL)\n", bold("Now on your app:"))
+	fmt.Fprintf(out, "\n%s n1scan run -- npm test   (any test command that reads DATABASE_URL)\n", bold("Now on your app:"))
 	fmt.Fprintln(out, "Index suggestions need a real server; the simulated one has no planner.")
 	return 0
 }

@@ -91,6 +91,7 @@ def main():
     ap.add_argument("--size", type=int, default=15)
     ap.add_argument("--cols", type=int, default=104)
     ap.add_argument("--rows", type=int, default=30)
+    ap.add_argument("--colors", type=int, default=64, help="GIF palette size")
     a = ap.parse_args()
 
     font = ImageFont.truetype(a.font, a.size)
@@ -126,7 +127,7 @@ def main():
                     d.rectangle([px, py + 2, px + cw, py + ch - 2], fill=fg)
                 elif c != " ":
                     d.text((px, py), c, font=bold if b else font, fill=fg)
-        images.append(img.convert("P", palette=Image.ADAPTIVE, colors=64))
+        images.append(img.convert("P", palette=Image.ADAPTIVE, colors=a.colors))
         durations.append(dur)
     if not images:
         sys.exit("no frames")

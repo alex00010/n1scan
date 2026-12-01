@@ -1,0 +1,11 @@
+{
+  "name": "n1scan",
+  "owner": { "name": "alex00010" },
+  "plugins": [
+    {
+      "name": "n1scan",
+      "source": "./",
+      "description": "Find N+1 queries in PostgreSQL apps and verify fixes with before/after measurements."
+    }
+  ]
+}

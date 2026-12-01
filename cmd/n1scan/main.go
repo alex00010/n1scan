@@ -35,6 +35,7 @@ Usage:
                                  print a report when it exits
   n1scan diff [flags] BASE HEAD  compare two reports written with --report
   n1scan demo                    see it work in seconds (simulated database)
+  n1scan mcp                     MCP server over stdio for coding agents
   n1scan version
 
 Point your app at the proxy (default 127.0.0.1:5433) with sslmode=disable.
@@ -128,6 +129,8 @@ func realMain(args []string) int {
 			return diffCmd(args[1:])
 		case "demo":
 			return demoCmd(args[1:])
+		case "mcp":
+			return mcpCmd(args[1:])
 		case "help", "--help", "-help", "-h":
 			var f flags
 			fs := newFlagSet("n1scan", &f, false)
@@ -136,7 +139,7 @@ func realMain(args []string) int {
 			return 0
 		}
 		if !strings.HasPrefix(args[0], "-") {
-			fmt.Fprintf(os.Stderr, "n1scan: unknown command %q (commands: run, diff, demo, version, help)\n", args[0])
+			fmt.Fprintf(os.Stderr, "n1scan: unknown command %q (commands: run, diff, demo, mcp, version, help)\n", args[0])
 			return 2
 		}
 	}

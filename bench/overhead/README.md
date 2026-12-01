@@ -30,6 +30,13 @@ What this means:
   hop and from work shared by all connections (one lock around the detector
   and the summary). Spreading that work is an open improvement, and n1scan
   is not meant to sit in front of production traffic.
+- Where the 16-client cost comes from: three more interleaved rounds compared
+  full n1scan with a build that forwards bytes through the same proxy code but
+  runs no analysis at all. Both averaged about 0.52 ms against 0.29 ms
+  direct. A CPU profile of the full build under that load spends 54% in
+  socket writes and 11% in reads (Windows system calls), and about 5% in
+  n1scan's own work (fingerprints, redaction, detector, lineage). So the
+  cost is the extra hop, not the analysis.
 - Run-to-run noise on a laptop is large (the direct 16-client numbers ranged
   from 0.27 to 0.38 ms), so treat differences under ~20 µs as noise.
 
