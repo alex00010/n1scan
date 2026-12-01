@@ -108,7 +108,7 @@ jobs:
           baseline: n1scan.baseline.json
 ```
 
-The action downloads the release binary for the runner (Linux, macOS or Windows), checks it against the release's `checksums.txt`, runs the command through n1scan, writes the report to the job summary and keeps one comment on the pull request up to date. On the first run the baseline file does not exist, so it is written from that run: commit it, and from then on only findings that are not in it fail the job. Inputs: `command`, `baseline`, `env`, `fail-on`, `fail-kinds`, `args`, `comment`, `version`, `binary`.
+The action downloads the release binary for the runner (Linux, macOS or Windows), checks it against the release's `checksums.txt`, runs the command through n1scan, writes the report to the job summary and keeps one comment on the pull request up to date. On the first run the baseline file does not exist, so it is written from that run: commit it, and from then on only findings that are not in it fail the job. This repository runs the action on its own pull requests ([workflow](.github/workflows/n1scan.yml)), so any open pull request shows the comment it leaves. Inputs: `command`, `baseline`, `env`, `fail-on`, `fail-kinds`, `args`, `comment`, `version`, `binary`.
 
 ### In CI: any other system
 
