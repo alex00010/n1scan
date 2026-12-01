@@ -163,7 +163,11 @@ func (a *App) onQuery(q event.Query) {
 	}
 	if a.opts.Redact {
 		q.RawSQL = q.SQL
-		q.SQL = fingerprint.Redact(q.SQL)
+		if q.RedactedSQL != "" {
+			q.SQL = q.RedactedSQL
+		} else {
+			q.SQL = fingerprint.Redact(q.SQL)
+		}
 		q.Params = nil
 		if q.Err != "" {
 			q.Err = fingerprint.RedactMessage(q.Err)

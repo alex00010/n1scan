@@ -12,6 +12,7 @@ type Query struct {
 	User        string        `json:"user,omitempty"`
 	SQL         string        `json:"sql"`
 	RawSQL      string        `json:"-"` // original text when SQL was redacted (used for EXPLAIN only)
+	RedactedSQL string        `json:"-"` // SQL with values hidden, computed with the fingerprint
 	Fingerprint string        `json:"fingerprint"`
 	Params      []string      `json:"params,omitempty"`
 	ValuesKey   uint64        `json:"-"` // hash of literal/parameter values

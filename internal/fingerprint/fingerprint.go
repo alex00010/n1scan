@@ -18,6 +18,7 @@ const Version = 1
 type Result struct {
 	Fingerprint string
 	Values      []string // inline literal values, in order
+	Redacted    string   // the input with literal values replaced, as Redact
 }
 
 type tok struct {
@@ -30,10 +31,12 @@ type tok struct {
 }
 
 // Of fingerprints sql.
+// It lexes once and also returns the redacted text.
 func Of(sql string) Result {
 	toks, vals := lex(sql)
+	red := redactToks(sql, toks)
 	toks = collapse(toks)
-	return Result{Fingerprint: render(toks), Values: vals}
+	return Result{Fingerprint: render(toks), Values: vals, Redacted: red}
 }
 
 // Redact returns sql with every literal value (strings, numbers, dollar-quoted
@@ -42,6 +45,10 @@ func Of(sql string) Result {
 // the original statement. An unterminated quote hides the rest of the text.
 func Redact(sql string) string {
 	toks, _ := lex(sql)
+	return redactToks(sql, toks)
+}
+
+func redactToks(sql string, toks []tok) string {
 	var b strings.Builder
 	last := 0
 	for _, t := range toks {

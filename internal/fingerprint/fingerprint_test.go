@@ -160,3 +160,19 @@ func TestSplit(t *testing.T) {
 		t.Errorf("single: %q", s)
 	}
 }
+
+var benchSQL = "SELECT abalance FROM pgbench_accounts WHERE aid = 412345 AND bid = 'branch-7' /* app */"
+
+func BenchmarkOf(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		Of(benchSQL)
+	}
+}
+
+func BenchmarkRedact(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		Redact(benchSQL)
+	}
+}
