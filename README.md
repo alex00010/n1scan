@@ -61,9 +61,14 @@ A small app with an N+1 runs against a simulated PostgreSQL inside the binary (n
 
 ## Install
 
-- Download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases).
+- **Homebrew** (macOS, Linux): `brew install alex00010/tap/n1scan`
+- **Scoop** (Windows): `scoop bucket add n1scan https://github.com/alex00010/scoop-bucket`, then `scoop install n1scan/n1scan`
+- **Docker**: `docker run --rm ghcr.io/alex00010/n1scan demo` (see [below](#in-docker) for the proxy in Compose)
 - `npx n1scan` or `uvx n1scan` (thin launchers that download the release binary and check its SHA-256).
 - With Go 1.25+: `go install github.com/alex00010/n1scan/cmd/n1scan@latest`
+- Or download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases).
+
+Every channel installs the same release binaries, checked against the release's `checksums.txt`.
 
 ## Use
 
@@ -109,6 +114,21 @@ jobs:
 ```
 
 The action downloads the release binary for the runner (Linux, macOS or Windows), checks it against the release's `checksums.txt`, runs the command through n1scan, writes the report to the job summary and keeps one comment on the pull request up to date. On the first run the baseline file does not exist, so it is written from that run: commit it, and from then on only findings that are not in it fail the job. This repository runs the action on its own pull requests ([workflow](.github/workflows/n1scan.yml)), so any open pull request shows the comment it leaves. Inputs: `command`, `baseline`, `env`, `fail-on`, `fail-kinds`, `args`, `comment`, `version`, `binary`.
+
+To keep the full report as a page anyone can open, add `--report n1scan.html` (one self-contained file, no scripts) through the action's `args` input and upload it:
+
+```yaml
+      - uses: alex00010/n1scan@v0.8.0
+        with:
+          command: npm test
+          baseline: n1scan.baseline.json
+          args: --report n1scan.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: n1scan-report
+          path: n1scan.html
+```
 
 ### In CI: any other system
 
@@ -166,6 +186,25 @@ Each query of a loop is fast, which is why the slow-query log never catches it, 
 Slow queries need far less: the usual production setting (`log_min_duration_statement = 250ms`, or any value) already logs every statement above it with its duration, and `n1scan logs` lists the slowest query shapes, with an index suggestion when `--dsn` is given. Schema changes and maintenance (`CREATE INDEX`, `VACUUM`, `COMMIT`) are left out.
 
 From logs n1scan shows the statement each session ran before the loop, but cannot prove it is the parent: the proof needs the rows, which only the proxy sees. Tested against the real logs of all 13 clients of the matrix, in stderr, csvlog and jsonlog, with both settings ([results](clients/MATRIX-RESULTS-LOGS.md)).
+
+### In Docker
+
+The image (`ghcr.io/alex00010/n1scan`, linux/amd64 and arm64, about 25 MB, runs as a non-root user) holds only the binary. In Compose, put the proxy between your app and the database and point the app at it:
+
+```yaml
+services:
+  db:
+    image: postgres:18
+    environment: { POSTGRES_PASSWORD: postgres }
+  n1scan:
+    image: ghcr.io/alex00010/n1scan:latest
+    command: --listen 0.0.0.0:5433 --allow-remote --upstream db:5432 --dsn postgres://postgres:postgres@db:5432/postgres --log
+  app:
+    build: .
+    environment: { DATABASE_URL: "postgres://postgres:postgres@n1scan:5433/postgres?sslmode=disable" }
+```
+
+`docker compose logs -f n1scan` shows the findings. `--allow-remote` is needed because the app connects from another container; keep the proxy off public networks, since it sees every query. To use `n1scan run` inside your own image, copy the binary in: `COPY --from=ghcr.io/alex00010/n1scan:latest /n1scan /usr/local/bin/n1scan`. Server logs work through stdin: `kubectl logs db-0 | docker run --rm -i ghcr.io/alex00010/n1scan logs`.
 
 ### Verify a fix
 
@@ -258,7 +297,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 | `--no-explain` | off | never run EXPLAIN |
 | `--show-values` | off | print literal values and query parameters (hidden by default) |
 | `--json` / `--json-queries` | off | JSON lines on stdout (findings, suggestions, summary; optionally every query) |
-| `--report FILE` | | write a report when done: `.md` gives Markdown for PR comments, anything else the JSON document (`n1scan/report/v1`); repeatable |
+| `--report FILE` | | write a report when done: `.md` gives Markdown for PR comments, `.html` a self-contained page, anything else the JSON document (`n1scan/report/v1`); repeatable |
 | `--ci` | off | exit 1 when an N+1 was found, 2 when nothing was measured |
 | `--baseline FILE` | | compare with an earlier report; with `--ci` only new findings fail |
 | `--update-baseline` | off | write `--baseline` from this run instead of comparing |
@@ -318,7 +357,8 @@ sql-tap is the closest tool: also a wire proxy you point your app at, with no co
 | | n1scan | sql-tap |
 |---|---|---|
 | Databases | PostgreSQL 13-18, CockroachDB, YugabyteDB, each tested with 13 clients in CI | PostgreSQL, MySQL, TiDB |
-| Live view | terminal | terminal and web |
+| Viewing results | live terminal screen, HTML page of a finished run, Markdown and JSON reports | live terminal and web screens, JSON report |
+| Install | Homebrew, Scoop, Docker image, npx, uvx, go install, binaries | Homebrew, Nix, go install, binaries |
 | N+1 loops | yes, with the parent query proven from its rows | yes |
 | [Benchmark](bench/vs-sql-tap/README.md): 9 query patterns | 9 right (rerun with v0.8.0) | 5 right: counts identical repeated queries and independent parallel lookups as N+1, misses a loop that pauses between items and write loops |
 | Slow queries | yes, with an index suggestion | yes |
@@ -329,7 +369,7 @@ sql-tap is the closest tool: also a wire proxy you point your app at, with no co
 | Coding agents | MCP server, skill, Claude Code plugin | skill |
 | Release binaries | Linux, macOS, Windows | Linux, macOS |
 
-sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns were written by n1scan's author, so they may favour the cases n1scan was built for; the script is there so anyone can add a case or rerun it. If you need MySQL or a web UI, sql-tap has them and n1scan does not.
+sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns were written by n1scan's author, so they may favour the cases n1scan was built for; the script is there so anyone can add a case or rerun it. If you need MySQL or a live web screen, sql-tap has them and n1scan does not.
 
 ## Limitations
 

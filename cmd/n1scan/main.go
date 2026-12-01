@@ -102,7 +102,7 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.BoolVar(&f.allowRemote, "allow-remote", false, "allow listening on a non-loopback address (exposes query text)")
 	fs.BoolVar(&f.noColor, "no-color", false, "disable colours")
 	fs.BoolVar(&f.showValues, "show-values", false, "print literal values and query parameters (hidden by default)")
-	fs.Var(&f.reports, "report", "write a report to FILE when done: .md for Markdown, otherwise JSON (repeatable)")
+	fs.Var(&f.reports, "report", "write a report to FILE when done: .md for Markdown, .html for a page, otherwise JSON (repeatable)")
 	fs.StringVar(&f.configPath, "config", "", "query budgets file (default: .n1scan.yaml when it exists)")
 	fs.StringVar(&f.baseline, "baseline", "", "compare with this report; with --ci only findings missing from it fail")
 	fs.BoolVar(&f.updateBaseline, "update-baseline", false, "write the --baseline file from this run instead of comparing")

@@ -212,16 +212,19 @@ func (d *Document) Executions(fp string) int {
 	return -1
 }
 
-// WriteFile writes the document as indented JSON, or as Markdown when the
-// file name ends in .md.
+// WriteFile writes the document as indented JSON, as Markdown when the file
+// name ends in .md, or as a self-contained HTML page for .html.
 func (d *Document) WriteFile(path string) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	if strings.HasSuffix(strings.ToLower(path), ".md") {
+	switch low := strings.ToLower(path); {
+	case strings.HasSuffix(low, ".md"):
 		WriteMarkdown(f, d)
-	} else {
+	case strings.HasSuffix(low, ".html"), strings.HasSuffix(low, ".htm"):
+		err = WriteHTML(f, d)
+	default:
 		enc := json.NewEncoder(f)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
