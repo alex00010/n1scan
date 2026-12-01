@@ -288,6 +288,18 @@ Every client runs an N+1 loop and a fixed version, straight to Postgres and thro
 
 Run it yourself: `node clients/matrix.mjs` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## Tested databases
+
+The same 13-client matrix passes, N+1 found, parent proven and index suggested, on:
+
+| Database | Versions | Index suggestions from | Results |
+|---|---|---|---|
+| PostgreSQL | 13, 14, 15, 16, 17, 18 (CI on every pull request) | `EXPLAIN (FORMAT JSON)`: `GENERIC_PLAN` on 16+, `PREPARE` with a generic plan on 13-15 | [18](clients/MATRIX-RESULTS.md), [TLS](clients/MATRIX-RESULTS-TLS.md) |
+| CockroachDB | v26.4.1 (CI) | the optimizer's own index recommendation in `EXPLAIN` | [results](clients/MATRIX-RESULTS-COCKROACHDB.md) |
+| YugabyteDB | 2026.1.3.2 (CI) | `EXPLAIN (FORMAT JSON)`, reading YugabyteDB's pushed-down `Storage Filter` | [results](clients/MATRIX-RESULTS-YUGABYTEDB.md) |
+
+On CockroachDB, SQLAlchemy needs the [`sqlalchemy-cockroachdb`](https://github.com/cockroachdb/sqlalchemy-cockroachdb) dialect (it fails without n1scan too). `n1scan logs` reads PostgreSQL's log formats only. Managed PostgreSQL services work the same way through the proxy, with TLS to the server (`--upstream-ssl verify-full`); they are not part of the CI.
+
 ## Compared with
 
 | | Works for any stack | No code changes | Finds N+1 | Suggests index | CI baseline / diff | Windows |
@@ -305,7 +317,7 @@ sql-tap is the closest tool: also a wire proxy you point your app at, with no co
 
 | | n1scan | sql-tap |
 |---|---|---|
-| Databases | PostgreSQL | PostgreSQL, MySQL, TiDB |
+| Databases | PostgreSQL 13-18, CockroachDB, YugabyteDB, each tested with 13 clients in CI | PostgreSQL, MySQL, TiDB |
 | Live view | terminal | terminal and web |
 | N+1 loops | yes, with the parent query proven from its rows | yes |
 | [Benchmark](bench/vs-sql-tap/README.md): 9 query patterns | 9 right | 5 right: counts identical repeated queries and independent parallel lookups as N+1, misses a loop that pauses between items and write loops |
@@ -321,7 +333,7 @@ sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns wer
 
 ## Limitations
 
-- PostgreSQL only (MySQL is a wanted contribution).
+- PostgreSQL and the databases that speak its protocol and were tested (CockroachDB, YugabyteDB); no MySQL (a wanted contribution).
 - Slow-query times are measured at the proxy (server time plus the local hop, tens of microseconds) or taken from the log; they vary between runs, which is why slow queries do not fail `--ci` unless you ask.
 - To find N+1 loops, `n1scan logs` needs every statement in the log for the period you analyse (`log_min_duration_statement = 0` costs log volume on a busy server), groups by session rather than by request, and cannot prove the parent query (no rows in a log).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
