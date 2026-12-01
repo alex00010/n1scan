@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.1 (2026-12-01)
+
+### Fixed
+- Independent lookups spread over a connection pool could still be reported
+  as an N+1 when the client serialised them (a busy machine) or when the pool
+  opened its other connections late, so one connection ran almost all of
+  them. Without proven lineage, a burst on one connection is now independent
+  traffic when the same query ran on another connection during it (or just
+  before it), and both connections' bursts are marked. The eval and the
+  benchmark's `load` scenario are stable across repeated runs on a loaded
+  machine; a loop that awaits each query stays on one connection and is
+  still an N+1.
+
 ## v0.4.0 (2026-12-01)
 
 For coding agents, and a demo anyone can run.
