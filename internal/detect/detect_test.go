@@ -382,3 +382,51 @@ func TestTracedFanOutIsNotParallel(t *testing.T) {
 		t.Fatalf("got %+v", r.fs)
 	}
 }
+
+func TestSerialisedRequestsOnSeveralConnectionsAreParallel(t *testing.T) {
+	r := &rec{}
+	d := New(Config{All: true}, r.add)
+	// 24 independent lookups, never overlapping in time, alternating over 4
+	// pooled connections (a busy client serialised them)
+	for i := 0; i < 24; i++ {
+		c := q(int64(i%4+1), "SELECT * FROM authors WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*3*time.Millisecond))
+		c.Duration = time.Millisecond
+		d.Observe(c)
+	}
+	d.Flush()
+	for _, f := range r.fs {
+		if f.Final && f.Kind != event.KindParallel {
+			t.Fatalf("got %+v", f)
+		}
+	}
+	if len(r.fs) == 0 {
+		t.Fatal("nothing reported with All")
+	}
+	// the same loop on one connection is an N+1
+	one := &rec{}
+	d = New(Config{}, one.add)
+	for i := 0; i < 24; i++ {
+		d.Observe(q(1, "SELECT * FROM authors WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*3*time.Millisecond)))
+	}
+	d.Flush()
+	if len(one.fs) != 2 || one.fs[1].Kind != event.KindNPlusOne {
+		t.Fatalf("one connection: %+v", one.fs)
+	}
+}
+
+func TestLateOtherConnectionMarksTheBurst(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	// a pool opened its other connections late: conn 1 ran almost everything,
+	// conn 2 ran the same lookup once at the end, during conn 1's burst
+	for i := 0; i < 8; i++ {
+		d.Observe(q(1, "SELECT * FROM posts WHERE id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	d.Observe(q(2, "SELECT * FROM posts WHERE id = $1", 99, t0.Add(8*time.Millisecond)))
+	d.Flush()
+	for _, f := range r.fs {
+		if f.Final {
+			t.Fatalf("independent lookups reported as %s: %+v", f.Kind, f)
+		}
+	}
+}

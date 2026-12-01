@@ -190,9 +190,26 @@ func (d *Detector) Observe(q event.Query) {
 		d.bursts[k] = b
 	}
 	// overlap inside one traced request is the request fanning out (still an
-	// N+1); only overlap between untraced executions means independent traffic
-	if d.overlaps(q, end) && k.trace == "" {
+	// N+1); only overlap between untraced executions means independent traffic.
+	// Per connection, another connection running the same query during the
+	// burst counts too: a loop that awaits each query stays on one pooled
+	// connection, while independent requests alternate between connections
+	// even when the client happens to serialise them.
+	since := time.Time{}
+	if k.conn != 0 {
+		// also just before the burst: the tail of independent traffic can
+		// end up on one connection after the others went idle
+		since = b.f.First.Add(-d.cfg.Gap)
+	}
+	if others := d.overlaps(q, end, since); len(others) > 0 && k.trace == "" {
 		b.concurrent = true
+		// and the other side: an open untraced burst of the same query on
+		// those connections was not alone either
+		for _, c := range others {
+			if ob := d.bursts[key{conn: c, fp: q.Fingerprint}]; ob != nil {
+				ob.concurrent = true
+			}
+		}
 	}
 	if b.prevSample != nil && b.prevSample.HasAny(q.ParamHashes) {
 		b.chained++
@@ -370,19 +387,27 @@ func (d *Detector) reportable(kind string) bool {
 	return d.cfg.All
 }
 
-// overlaps records an execution and reports whether it overlapped the same
-// fingerprint on another connection.
-func (d *Detector) overlaps(q event.Query, end time.Time) bool {
+// overlaps records an execution and returns the other connections on which
+// the same fingerprint overlapped it.
+//
+// With since set, any execution on another connection that ended after since
+// also counts.
+func (d *Detector) overlaps(q event.Query, end, since time.Time) []int64 {
 	if end.Sub(q.Start) < time.Millisecond {
 		// clock granularity makes fast statements look instantaneous
 		end = q.Start.Add(time.Millisecond)
 	}
 	list := d.active[q.Fingerprint]
-	hit := false
+	var hit []int64
 	for _, s := range list {
-		if s.conn != q.ConnID && s.start.Before(end) && q.Start.Before(s.end) {
-			hit = true
-			break
+		if s.conn != q.ConnID && (s.start.Before(end) && q.Start.Before(s.end) || !since.IsZero() && s.end.After(since)) {
+			dup := false
+			for _, c := range hit {
+				dup = dup || c == s.conn
+			}
+			if !dup {
+				hit = append(hit, s.conn)
+			}
 		}
 	}
 	list = append(list, span{conn: q.ConnID, start: q.Start, end: end})
