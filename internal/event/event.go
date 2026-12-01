@@ -25,6 +25,8 @@ type Query struct {
 	Duration    time.Duration `json:"duration_ns"`
 	Tag         string        `json:"tag,omitempty"`
 	Err         string        `json:"error,omitempty"`
+	// Tags from a sqlcommenter or query-log comment (route, traceparent, ...)
+	Tags map[string]string `json:"tags,omitempty"`
 	// ParamHashes are salted hashes of the parameter (or literal) values,
 	// Sample the hashed first rows of the result; both feed lineage.
 	ParamHashes []uint64        `json:"-"`
@@ -64,6 +66,8 @@ type Finding struct {
 	Last        time.Time     `json:"last"`
 	Final       bool          `json:"final"` // burst is over, numbers won't change
 	Lineage     *Lineage      `json:"lineage,omitempty"`
+	Route       string        `json:"route,omitempty"`  // from sqlcommenter / query-log tags
+	Source      string        `json:"source,omitempty"` // file:line from tags
 	Suggestion  *Suggestion   `json:"suggestion,omitempty"`
 }
 

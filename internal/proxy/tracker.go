@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -264,6 +265,10 @@ func (t *tracker) server(f pgwire.Frame) {
 }
 
 func (t *tracker) finishLocked(it item, extended bool) {
+	// runs with t.mu held: a panic in the analysis below must not escape and
+	// leave the mutex locked (safe() in pump would recover it, but the next
+	// frame would then block forever)
+	defer func() { recover() }()
 	now := time.Now()
 	start := it.sent
 	if t.lastDone.After(start) {
@@ -290,6 +295,9 @@ func (t *tracker) finishLocked(it item, extended bool) {
 		Tag:         it.tag,
 		Err:         it.err,
 		ParamHashes: it.phash,
+	}
+	if strings.Contains(it.sql, "/*") {
+		q.Tags = fingerprint.Tags(it.sql)
 	}
 	if it.sample != nil && it.sample.Rows > 0 {
 		q.Sample = it.sample

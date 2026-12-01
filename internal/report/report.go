@@ -21,6 +21,8 @@ type Entry struct {
 	Example     string            `json:"example_sql"`
 	Parent      string            `json:"parent_sql,omitempty"`
 	Lineage     *event.Lineage    `json:"lineage,omitempty"`
+	Route       string            `json:"route,omitempty"`
+	Source      string            `json:"source,omitempty"`
 	Params      []string          `json:"example_params,omitempty"`
 	Distinct    int               `json:"distinct_values"`
 	Bursts      int               `json:"bursts"`
@@ -84,7 +86,7 @@ func (s *Summary) AddFinding(f event.Finding) {
 	defer s.mu.Unlock()
 	e := s.entries[f.Fingerprint]
 	if e == nil {
-		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams, Parent: f.ParentSQL, Lineage: f.Lineage}
+		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams, Parent: f.ParentSQL, Lineage: f.Lineage, Route: f.Route, Source: f.Source}
 		s.entries[f.Fingerprint] = e
 		s.order = append(s.order, f.Fingerprint)
 	}
@@ -222,6 +224,9 @@ func (t *Text) Finding(f event.Finding) {
 	if f.Lineage != nil {
 		fmt.Fprintf(t.w, "    %s\n", t.c("2", LineageText(f.Lineage)))
 	}
+	if w := Where(f.Route, f.Source); w != "" {
+		fmt.Fprintf(t.w, "    %s %s\n", t.c("2", "in"), w)
+	}
 	if len(f.FirstParams) > 0 {
 		fmt.Fprintf(t.w, "    params: %s … %s\n", strings.Join(f.FirstParams, ", "), strings.Join(f.LastParams, ", "))
 	} else if f.Distinct > 1 {
@@ -265,11 +270,25 @@ func (t *Text) Summary(s *Summary) {
 		if e.Lineage != nil {
 			fmt.Fprintf(t.w, "     %s\n", t.c("2", LineageText(e.Lineage)))
 		}
+		if w := Where(e.Route, e.Source); w != "" {
+			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "in"), w)
+		}
 		if e.Suggestion != nil && e.Suggestion.DDL != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("1;32", "index:"), e.Suggestion.DDL)
 		}
 	}
 	fmt.Fprintln(t.w)
+}
+
+// Where joins a route and a source location for display.
+func Where(route, source string) string {
+	switch {
+	case route != "" && source != "":
+		return route + " (" + source + ")"
+	case route != "":
+		return route
+	}
+	return source
 }
 
 // LineageText explains the lineage evidence in one line.

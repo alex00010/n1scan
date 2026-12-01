@@ -124,6 +124,15 @@ n1scan diff before.json after.json            # --format md or json for agents a
 
 `diff` exits `0` when nothing new appeared, `1` when the change added a finding, and `2` when the comparison proves nothing: the second run captured no queries, the commands differ, or the command failed. The skill in [`skills/n1scan`](skills/n1scan/SKILL.md) teaches coding agents (Claude Code, Codex, Cursor and others that read `SKILL.md`) this before/after loop, and tells them never to raise thresholds or edit the baseline to get a green check. Copy the folder into `.claude/skills/` or `.agents/skills/` in your project.
 
+### Point to the request and the line of code
+
+The wire does not know which line of your code sent a query. If your app adds a [sqlcommenter](https://google.github.io/sqlcommenter/) comment (`/*route='%2Fapi%2Forders',traceparent='00-…'*/`) or a Rails query-log comment (`/*application:Blog,controller:posts,action:index*/`, built into Rails 7 with `config.active_record.query_log_tags_enabled = true`), n1scan reads it:
+
+- findings say where they happened: `in GET /api/orders (app/services/orders.rb:42)`, from `route`/`http.method`, `controller`/`action`, `job` or `n1scan_scope`, and `source_location`, `file`/`line` or the OpenTelemetry `code.*` keys;
+- with a W3C `traceparent`, repetitions are grouped per request instead of per connection, so a loop that one request spreads over a pool is one burst, and the same query from many independent requests is never mistaken for one.
+
+Without tags, n1scan falls back to the connection and to lineage.
+
 ### Live screen
 
 ```sh
@@ -145,7 +154,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 
 ### Detection quality
 
-[`eval/`](eval/RESULTS.md) holds 18 query patterns with a known answer (classic loops, nested and pooled loops, paced and slow loops, batched fixes, independent parallel requests, pagination, test transactions, health checks) and runs them through n1scan against PostgreSQL in CI. Current result: precision 1.00, recall 1.00, parent proven in 7 of 7 loops that have one. The scenarios were written by the project, so treat this as a regression gate rather than an independent benchmark; a false positive or a miss you hit is welcome as a new scenario.
+[`eval/`](eval/RESULTS.md) holds 20 query patterns with a known answer (classic loops, nested and pooled loops, paced and slow loops, batched fixes, independent parallel requests, pagination, test transactions, health checks, traced requests) and runs them through n1scan against PostgreSQL in CI. Current result: precision 1.00, recall 1.00, parent proven in 7 of 7 loops that have one. The scenarios were written by the project, so treat this as a regression gate rather than an independent benchmark; a false positive or a miss you hit is welcome as a new scenario.
 
 ### Options
 
