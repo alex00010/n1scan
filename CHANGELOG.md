@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 (2026-12-01)
 
 ### Fixed
 - GitHub Action: extra flags in `args` are no longer expanded as file names

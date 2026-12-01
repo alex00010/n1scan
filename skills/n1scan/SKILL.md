@@ -65,7 +65,7 @@ return the report paths and the verdict.
 ## CI
 
 ```yaml
-- uses: alex00010/n1scan@v0.4.0
+- uses: alex00010/n1scan@v0.5.0
   with:
     command: npm test
     baseline: n1scan.baseline.json   # created on first run; commit it
