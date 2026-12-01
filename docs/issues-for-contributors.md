@@ -1,12 +1,12 @@
 # Draft issues for launch
 
-Ready to paste into GitHub. Labels in brackets. Each one is scoped so a new contributor can finish it in an evening or a weekend.
+Ready to paste into GitHub. Labels in brackets. Items marked DONE shipped already; published ones are on GitHub as issues. Each one is scoped so a new contributor can finish it in an evening or a weekend.
 
 **How to publish them (account safety):** do not create them all at once. Launch day: 1, 2, 3, 5, 7, 10, 16, 18 (eight issues). Then two or three a week, preferably right after someone asks "how can I help?". Keep about ten open `good first issue`s at any time and close or rewrite any that go stale.
 
 ---
 
-## 1. `--report FILE`: write the final summary as Markdown  [good first issue, output]
+## 1. `--report FILE`: write the final summary as Markdown  [good first issue, output]  — DONE in v0.2.0
 
 `n1scan run` prints a summary to the terminal. For CI it would help to write it as a Markdown file that can be posted as a PR comment or added to `$GITHUB_STEP_SUMMARY`.
 
@@ -14,11 +14,11 @@ Ready to paste into GitHub. Labels in brackets. Each one is scoped so a new cont
 - Reuse `report.Summary.Entries()`; one section per finding with the fingerprint in a code block and the index DDL if any.
 - Test: golden file in `internal/report/testdata`.
 
-## 2. GitHub Actions example in the README  [good first issue, docs]
+## 2. GitHub Actions example in the README  [good first issue, docs]  — DONE in v0.1.0, PR #10
 
 Show a minimal workflow: Postgres service, `go install …/n1scan@latest`, `n1scan run --ci -- npm test`. Bonus: append the summary to `$GITHUB_STEP_SUMMARY` (depends on #1).
 
-## 3. Expression index suggestions for `lower(col) = $1`  [good first issue, explain]
+## 3. Expression index suggestions for `lower(col) = $1`  [good first issue, explain]  — DONE in v0.3.0
 
 `explain.FilterColumns` skips function calls on the column side. For the common `lower(email) = $1` case, suggest `CREATE INDEX CONCURRENTLY ON t (lower(email));`.
 
@@ -53,7 +53,7 @@ A `FROM scratch` image with the static binary, published by GoReleaser (`dockers
 
 In the live screen, `y` copies the selected finding's `CREATE INDEX` statement to the clipboard (OSC 52 via `github.com/aymanbagabas/go-osc52`, already a dependency).
 
-## 11. Explain parameterised queries on PostgreSQL < 16  [enhancement, explain]
+## 11. Explain parameterised queries on PostgreSQL < 16  [enhancement, explain]  — DONE in v0.3.0
 
 `GENERIC_PLAN` needs 16+. For older servers, when the captured parameters are in text format, run `PREPARE n1scan_x AS …; EXPLAIN EXECUTE n1scan_x(…)` inside the read-only transaction and `DEALLOCATE` afterwards.
 
@@ -69,7 +69,7 @@ Record real client/server byte streams (pgx, Prisma, psycopg) into `testdata/ses
 
 Only decode a fraction of connections (e.g. `--sample 0.1`), forwarding the rest raw, to keep overhead negligible when pointing n1scan at a shared staging app.
 
-## 15. Group findings by request when the app sends a trace id  [enhancement, detect]
+## 15. Group findings by request when the app sends a trace id  [enhancement, detect]  — DONE in v0.3.0
 
 Many apps add sqlcommenter comments (`/*traceparent='00-…'*/`). The fingerprinter already strips them; capture the trace id first and use it as the burst key when present, so N+1 is detected per HTTP request even across pooled connections.
 
@@ -141,7 +141,7 @@ When a burst selects every column of a table with many columns, suggest selectin
 
 Run `pgbench -S` direct vs. through the proxy for 10 s in CI and fail if overhead per query regresses by more than 2x. Publish the numbers in the job summary.
 
-## 33. Windows and macOS CI jobs  [help wanted, ci]
+## 33. Windows and macOS CI jobs  [help wanted, ci]  — DONE in v0.2.0
 
 Unit tests on `windows-latest` and `macos-latest` (no Postgres service there; the integration tests already skip without it).
 

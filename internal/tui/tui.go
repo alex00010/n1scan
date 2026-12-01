@@ -162,6 +162,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case findingMsg:
 		f := event.Finding(msg)
+		if f.Withdrawn {
+			// shown live, then classified as something that is not reported
+			if r := m.rows[f.Fingerprint]; r != nil && r.count == 0 {
+				delete(m.rows, f.Fingerprint)
+				for i, fp := range m.order {
+					if fp == f.Fingerprint {
+						m.order = append(m.order[:i], m.order[i+1:]...)
+						break
+					}
+				}
+				if m.selected >= len(m.order) && m.selected > 0 {
+					m.selected--
+				}
+			} else if r != nil {
+				r.live, r.liveTotal = 0, 0
+			}
+			return m, nil
+		}
 		r := m.rows[f.Fingerprint]
 		if r == nil {
 			r = &row{fp: f.Fingerprint, example: f.FirstSQL, params: f.FirstParams, parent: f.ParentSQL}
@@ -291,6 +309,10 @@ func (m *Model) View() string {
 			label = yellow.Render("DUP ")
 		case event.KindBatchable:
 			label = yellow.Render("BATCH")
+		case event.KindParallel:
+			label = dim.Render("PAR ")
+		case event.KindPagination:
+			label = dim.Render("PAGE")
 		}
 		live := ""
 		if r.live > 0 {

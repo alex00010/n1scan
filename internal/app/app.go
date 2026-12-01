@@ -198,7 +198,7 @@ func (a *App) onFinding(f event.Finding) {
 	}
 	a.mu.Unlock()
 
-	if f.Final {
+	if f.Final && !f.Withdrawn {
 		a.Summary.AddFinding(f)
 	}
 	for _, s := range a.sinks {

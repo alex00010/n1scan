@@ -90,6 +90,7 @@ type Sample struct {
 	Names []string
 	Cols  [][]uint64
 	seen  []map[uint64]struct{}
+	any   map[uint64]struct{} // every value of every column
 	Rows  int
 }
 
@@ -117,7 +118,20 @@ func (s *Sample) AddRow(cells [][]byte) {
 		}
 		s.seen[i][h] = struct{}{}
 		s.Cols[i] = append(s.Cols[i], h)
+		if s.any == nil {
+			s.any = map[uint64]struct{}{}
+		}
+		s.any[h] = struct{}{}
 	}
+}
+
+// HasValue reports whether h is in any column of the sample (one lookup).
+func (s *Sample) HasValue(h uint64) bool {
+	if s == nil || h == 0 {
+		return false
+	}
+	_, ok := s.any[h]
+	return ok
 }
 
 // Has reports whether value hash h is in column col of the sample.
@@ -135,13 +149,8 @@ func (s *Sample) HasAny(hashes []uint64) bool {
 		return false
 	}
 	for _, h := range hashes {
-		if h == 0 {
-			continue
-		}
-		for c := range s.seen {
-			if _, ok := s.seen[c][h]; ok {
-				return true
-			}
+		if s.HasValue(h) {
+			return true
 		}
 	}
 	return false

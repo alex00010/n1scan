@@ -425,8 +425,42 @@ func TestLateOtherConnectionMarksTheBurst(t *testing.T) {
 	d.Observe(q(2, "SELECT * FROM posts WHERE id = $1", 99, t0.Add(8*time.Millisecond)))
 	d.Flush()
 	for _, f := range r.fs {
-		if f.Final {
+		if f.Final && !f.Withdrawn {
 			t.Fatalf("independent lookups reported as %s: %+v", f.Kind, f)
 		}
+	}
+	if last := r.fs[len(r.fs)-1]; !last.Withdrawn || last.Kind != event.KindParallel {
+		t.Fatalf("the live N+1 must be withdrawn as parallel: %+v", last)
+	}
+}
+
+func TestHiddenBurstIsReconsideredAtClose(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	parent := q(1, "SELECT id FROM authors", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 16; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	// another connection runs the same lookup, so without lineage the burst
+	// looks parallel; at the checkpoints (5 and 10 executions) only 60% and
+	// 70% of the values are in the parent's rows, at the end 16 of 19 (84%)
+	d.Observe(q(2, "SELECT * FROM posts WHERE author_id = $1", 500, t0))
+	vals := []int{1, 70, 71, 72, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	for i, v := range vals {
+		c := q(1, "SELECT * FROM posts WHERE author_id = $1", uint64(v), t0.Add(time.Duration(i+1)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(v))}
+		d.Observe(c)
+	}
+	d.Flush()
+	var final *event.Finding
+	for i := range r.fs {
+		if r.fs[i].Final && !r.fs[i].Withdrawn {
+			final = &r.fs[i]
+		}
+	}
+	if final == nil || final.Kind != event.KindNPlusOne || final.Lineage == nil || final.Count != 19 || final.Lineage.Matched != 16 {
+		t.Fatalf("the loop's parent is proven by the end (16/19 values): %+v", r.fs)
 	}
 }

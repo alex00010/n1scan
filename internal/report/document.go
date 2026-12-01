@@ -387,7 +387,9 @@ func plural(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + many
 }
 
+// mdFooter writes the budget results (if any) and the closing line.
 func mdFooter(w io.Writer, d *Document) {
+	mdBudgets(w, d)
 	red := "values redacted"
 	if !d.Redacted {
 		red = "values shown"
@@ -435,7 +437,6 @@ func mdBudgets(w io.Writer, d *Document) {
 
 // WriteMarkdown renders a single run as a PR comment / step summary.
 func WriteMarkdown(w io.Writer, d *Document) {
-	defer mdBudgets(w, d)
 	fmt.Fprintln(w, Marker)
 	n := d.Count(event.KindNPlusOne)
 	switch {

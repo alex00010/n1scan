@@ -175,6 +175,12 @@ func callTool(name string, raw json.RawMessage, exe string) (string, bool) {
 	return "unknown tool " + name, true
 }
 
+// reports of this server process (calls are handled one at a time)
+var (
+	mcpDir string
+	mcpSeq int
+)
+
 func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 	if timeout <= 0 {
 		timeout = 600
@@ -182,11 +188,16 @@ func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 	if envVar == "" {
 		envVar = "DATABASE_URL"
 	}
-	dir, err := os.MkdirTemp("", "n1scan-mcp-")
-	if err != nil {
-		return err.Error(), true
+	if mcpDir == "" {
+		// one directory per server process for all its reports
+		dir, err := os.MkdirTemp("", "n1scan-mcp-")
+		if err != nil {
+			return err.Error(), true
+		}
+		mcpDir = dir
 	}
-	rep := filepath.Join(dir, "report.json")
+	mcpSeq++
+	rep := filepath.Join(mcpDir, fmt.Sprintf("report-%d.json", mcpSeq))
 	shell := []string{"sh", "-c", command}
 	if runtime.GOOS == "windows" {
 		shell = []string{"cmd", "/c", command}

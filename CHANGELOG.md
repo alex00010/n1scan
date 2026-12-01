@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- GitHub Action: extra flags in `args` are no longer expanded as file names
+  by the shell (`--ignore '.*'` stayed a regexp only by luck).
+- With a baseline, the PR comment now shows exceeded query budgets; budget
+  results are printed before the footer in every Markdown report.
+- A burst hidden at its last checkpoint (for example parallel at 5
+  executions) is reconsidered when it closes, so a loop whose parent becomes
+  provable later is still reported.
+- A finding shown live that turns out to be parallel or pagination is now
+  withdrawn (`"withdrawn": true` in JSON, removed from the live screen)
+  instead of silently missing from the summary; the live screen labels
+  parallel and pagination findings.
+- Lineage candidates are found with one lookup per recent result instead of
+  one per column, which takes work off the shared lock on busy traffic.
+- Traced bursts recognise sibling loop bodies when guessing a parent.
+- `n1scan mcp` keeps all reports of a server process in one directory.
+
+### Added
+- Plugin icon and version, marketplace description and declared network
+  hosts: `claude plugin validate` passes with no warnings.
+- A workflow runs n1scan's own Action on every pull request against the Go
+  example client, with a committed baseline and a sticky PR comment.
+- SECURITY.md: what n1scan promises and the trust model of `n1scan mcp`;
+  private vulnerability reporting is enabled on the repository.
+
 ## v0.4.1 (2026-12-01)
 
 ### Fixed
