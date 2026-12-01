@@ -22,6 +22,13 @@ If the `n1scan_scan` and `n1scan_diff` MCP tools are available (plugin or
 `n1scan mcp`), use them for steps 2, 5 and 6; they run the same commands and
 return the report paths and the verdict.
 
+When the slow page is in staging or production and there is no command to
+run, ask for a PostgreSQL log covering the slow period with every statement
+logged (`log_min_duration_statement = 0`) and run `n1scan logs FILE` (or the
+`n1scan_logs` MCP tool). It finds the same loops without a proxy; the parent
+it shows is the statement just before the loop, not a proven one. Then fix and
+verify locally with the protocol below.
+
 ## Protocol
 
 1. Pick a command that exercises the code path and reads `DATABASE_URL`
@@ -65,7 +72,7 @@ return the report paths and the verdict.
 ## CI
 
 ```yaml
-- uses: alex00010/n1scan@v0.5.0
+- uses: alex00010/n1scan@v0.6.0
   with:
     command: npm test
     baseline: n1scan.baseline.json   # created on first run; commit it

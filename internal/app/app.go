@@ -60,8 +60,7 @@ type App struct {
 	served    chan error
 }
 
-// Start listens and begins proxying.
-func Start(opts Options, sinks ...Sink) (*App, error) {
+func newApp(opts Options, sinks []Sink, busy func(int64) bool) *App {
 	a := &App{
 		opts:      opts,
 		Summary:   report.NewSummary(),
@@ -78,14 +77,21 @@ func Start(opts Options, sinks ...Sink) (*App, error) {
 		Duplicates: opts.Duplicates,
 		All:        opts.All,
 		Ignore:     opts.Ignore,
-		Busy: func(conn int64) bool {
-			srv := a.server()
-			return srv != nil && srv.Busy(conn)
-		},
+		Busy:       busy,
 	}, a.onFinding)
 	if opts.DSN != "" {
 		a.exp = explain.New(explain.Config{DSN: opts.DSN, MinRows: opts.MinRows})
 	}
+	return a
+}
+
+// Start listens and begins proxying.
+func Start(opts Options, sinks ...Sink) (*App, error) {
+	var a *App
+	a = newApp(opts, sinks, func(conn int64) bool {
+		srv := a.server()
+		return srv != nil && srv.Busy(conn)
+	})
 	srv, err := proxy.Listen(proxy.Config{
 		Listen:      opts.Listen,
 		Upstream:    opts.Upstream,
@@ -105,6 +111,20 @@ func Start(opts Options, sinks ...Sink) (*App, error) {
 	go a.sweep()
 	return a, nil
 }
+
+// Offline returns a session without a proxy: queries are fed with Feed, in
+// the order they ran (n1scan logs reads them from server logs). Time is the
+// queries' own time, advanced with Advance.
+func Offline(opts Options, sinks ...Sink) *App {
+	return newApp(opts, sinks, nil)
+}
+
+// Feed passes one recorded query through redaction, the outputs and the
+// detector.
+func (a *App) Feed(q event.Query) { a.onQuery(q) }
+
+// Advance closes bursts that have been quiet since before now (log time).
+func (a *App) Advance(now time.Time) { a.det.Sweep(now) }
 
 func (a *App) server() *proxy.Server {
 	a.mu.Lock()
@@ -135,7 +155,9 @@ func (a *App) sweep() {
 // EXPLAINs so the summary is complete.
 func (a *App) Stop() {
 	close(a.stop)
-	a.srv.Close()
+	if srv := a.server(); srv != nil {
+		srv.Close()
+	}
 	a.det.Flush()
 	done := make(chan struct{})
 	go func() { a.explains.Wait(); close(done) }()

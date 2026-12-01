@@ -60,6 +60,20 @@ var mcpTools = []map[string]any{
 		},
 	},
 	{
+		"name": "n1scan_logs",
+		"description": "Find N+1 queries in a PostgreSQL server log file (staging, production, CI database), with no proxy. The server must have logged every statement (log_min_duration_statement = 0 or log_statement = 'all'). " +
+			"Reads stderr, csvlog and jsonlog, gzipped or not. Returns a summary and the path of a JSON report usable with n1scan_diff.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":   map[string]any{"type": "string", "description": "Path of the log file"},
+				"format": map[string]any{"type": "string", "description": "auto (default), stderr, csv or json"},
+				"db":     map[string]any{"type": "string", "description": "Only statements of this database"},
+			},
+			"required": []string{"path"},
+		},
+	},
+	{
 		"name":        "n1scan_diff",
 		"description": "Compare two reports from n1scan_scan (before, after). Says which findings are new, fixed or unchanged and whether the comparison is verified: it is not when the second run captured no queries, the commands differ, or the command failed.",
 		"inputSchema": map[string]any{
@@ -75,7 +89,7 @@ var mcpTools = []map[string]any{
 
 func mcpCmd(args []string) int {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Fprint(os.Stdout, "Usage: n1scan mcp\n\nServes the Model Context Protocol over stdio for coding agents, with the\ntools n1scan_scan and n1scan_diff. Add it to Claude Code with:\n  claude mcp add n1scan -- npx -y n1scan mcp\n")
+		fmt.Fprint(os.Stdout, "Usage: n1scan mcp\n\nServes the Model Context Protocol over stdio for coding agents, with the\ntools n1scan_scan, n1scan_logs and n1scan_diff. Add it to Claude Code with:\n  claude mcp add n1scan -- npx -y n1scan mcp\n")
 		return 0
 	}
 	exe, err := os.Executable()
@@ -162,6 +176,16 @@ func callTool(name string, raw json.RawMessage, exe string) (string, bool) {
 			return "command is required", true
 		}
 		return toolScan(exe, a.Command, a.Cwd, a.Env, a.Timeout)
+	case "n1scan_logs":
+		var a struct {
+			Path   string `json:"path"`
+			Format string `json:"format"`
+			DB     string `json:"db"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
+			return "path is required", true
+		}
+		return toolLogs(exe, a.Path, a.Format, a.DB)
 	case "n1scan_diff":
 		var a struct {
 			Before string `json:"before"`
@@ -181,6 +205,53 @@ var (
 	mcpSeq int
 )
 
+// nextReport returns a new report path in this server process's directory.
+func nextReport() (string, error) {
+	if mcpDir == "" {
+		// one directory per server process for all its reports
+		dir, err := os.MkdirTemp("", "n1scan-mcp-")
+		if err != nil {
+			return "", err
+		}
+		mcpDir = dir
+	}
+	mcpSeq++
+	return filepath.Join(mcpDir, fmt.Sprintf("report-%d.json", mcpSeq)), nil
+}
+
+func toolLogs(exe, path, format, db string) (string, bool) {
+	rep, err := nextReport()
+	if err != nil {
+		return err.Error(), true
+	}
+	args := []string{"logs", "--no-color", "--report", rep}
+	if format != "" {
+		args = append(args, "--format", format)
+	}
+	if db != "" {
+		args = append(args, "--db", db)
+	}
+	args = append(args, path)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	var outBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &outBuf, &outBuf
+	runErr := cmd.Run()
+	doc, err := report.ReadFile(rep)
+	if err != nil {
+		return fmt.Sprintf("n1scan could not read the log (%v). Output:\n%s", firstErr(runErr, err), tailOf(outBuf.String())), true
+	}
+	return describeReport(rep, doc, "NOTHING MEASURED: no statements in the log. The server must log every statement: log_min_duration_statement = 0 or log_statement = 'all'.\n")
+}
+
+func tailOf(s string) string {
+	if len(s) > 3000 {
+		return s[len(s)-3000:]
+	}
+	return s
+}
+
 func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 	if timeout <= 0 {
 		timeout = 600
@@ -188,16 +259,10 @@ func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 	if envVar == "" {
 		envVar = "DATABASE_URL"
 	}
-	if mcpDir == "" {
-		// one directory per server process for all its reports
-		dir, err := os.MkdirTemp("", "n1scan-mcp-")
-		if err != nil {
-			return err.Error(), true
-		}
-		mcpDir = dir
+	rep, err := nextReport()
+	if err != nil {
+		return err.Error(), true
 	}
-	mcpSeq++
-	rep := filepath.Join(mcpDir, fmt.Sprintf("report-%d.json", mcpSeq))
 	shell := []string{"sh", "-c", command}
 	if runtime.GOOS == "windows" {
 		shell = []string{"cmd", "/c", command}
@@ -212,19 +277,20 @@ func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 	runErr := cmd.Run()
 	doc, err := report.ReadFile(rep)
 	if err != nil {
-		tail := outBuf.String()
-		if len(tail) > 3000 {
-			tail = tail[len(tail)-3000:]
-		}
-		return fmt.Sprintf("n1scan could not measure the command (%v). Output:\n%s", firstErr(runErr, err), tail), true
+		return fmt.Sprintf("n1scan could not measure the command (%v). Output:\n%s", firstErr(runErr, err), tailOf(outBuf.String())), true
 	}
+	return describeReport(rep, doc, fmt.Sprintf("NOTHING MEASURED: no query went through n1scan. The command must read the connection string from $%s (or pass env).\n", envVar))
+}
+
+// describeReport summarises a report for an agent.
+func describeReport(rep string, doc *report.Document, nothing string) (string, bool) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "report: %s\nqueries: %d on %d connection(s)\n", rep, doc.Queries, doc.Connections)
 	if doc.ExitCode != nil && *doc.ExitCode != 0 {
 		fmt.Fprintf(&b, "the command exited with status %d\n", *doc.ExitCode)
 	}
 	if doc.Queries == 0 {
-		fmt.Fprintf(&b, "NOTHING MEASURED: no query went through n1scan. The command must read the connection string from $%s (or pass env).\n", envVar)
+		b.WriteString(nothing)
 		return b.String(), true
 	}
 	n := doc.Count(event.KindNPlusOne)

@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
 
-**Find N+1 queries by watching your app's PostgreSQL traffic, prove which query caused each loop, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
+**Find N+1 queries by watching your app's PostgreSQL traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
 
 n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. Query values never appear in its output unless you ask for them.
 
@@ -47,7 +47,7 @@ n1scan diff: 0 new, 0 worse, 1 fixed, 0 unchanged; queries 51 -> 1
 
 ## Why
 
-N+1 queries are individually fast, so slow-query logs and `auto_explain` never show them. ORM-specific detectors exist (Bullet for Rails, nplusone for Django, debug toolbars), but each one covers one framework and runs inside your process. APM tools catch them in production, after your users did.
+N+1 queries are individually fast, so slow-query logs and `auto_explain` never show them on their own (with every statement logged, `n1scan logs` finds them there: see [below](#in-staging-or-production-read-the-server-logs)). ORM-specific detectors exist (Bullet for Rails, nplusone for Django, debug toolbars), but each one covers one framework and runs inside your process. APM tools catch them in production, after your users did.
 
 n1scan sits on the wire, so it works the same for Prisma, Drizzle, SQLAlchemy, Django, pgx, psycopg, raw SQL, or anything else that speaks the PostgreSQL protocol. In CI it compares each run with a baseline, so a project that already has N+1 queries can adopt it today and only fail on the ones a pull request adds.
 
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.5.0
+      - uses: alex00010/n1scan@v0.6.0
         with:
           command: npm test
           baseline: n1scan.baseline.json
@@ -150,6 +150,20 @@ budgets:
 
 n1scan reads `.n1scan.yaml` when it exists (or `--config FILE`), reports every limit in the summary and the PR comment, and with `--ci` fails when one is exceeded. Unknown keys are an error, so a typo never disables a budget. A useful pattern: seed 50-100 rows in an integration test and set a flat limit, which catches anything that grows with the number of rows without breaking on one extra constant query.
 
+### In staging or production: read the server logs
+
+The proxy is for development and CI. Where you can't put one in front of the database, `n1scan logs` finds the same loops in PostgreSQL's own log, with no proxy and no change to the app:
+
+```sh
+n1scan logs /var/log/postgresql/postgresql-18-main.log
+n1scan logs --format csv --db shop postgresql-*.csv.gz     # csvlog, jsonlog and .gz work as they are
+kubectl logs db-0 | n1scan logs --ci --report n1.md        # stdin; --baseline and budgets work here too
+```
+
+Each query of a loop is fast, which is why the slow-query log never catches it, so the server has to log every statement for a while: `log_min_duration_statement = 0` (or `log_statement = 'all'`), per database if you like (`ALTER DATABASE shop SET log_min_duration_statement = 0`). Bind parameters are logged by default and tell a loop over different ids from the same query repeated. Statements are grouped per session (`%p` or `%c` in `log_line_prefix`; the default `'%m [%p] '` works, `%t` works with coarser grouping), and `--dsn` adds index suggestions from a read-only `EXPLAIN`.
+
+From logs n1scan shows the statement each session ran before the loop, but cannot prove it is the parent: the proof needs the rows, which only the proxy sees. Tested against the real logs of all 13 clients of the matrix, in stderr, csvlog and jsonlog, with both settings ([results](clients/MATRIX-RESULTS-LOGS.md)).
+
 ### Verify a fix
 
 ```sh
@@ -170,7 +184,7 @@ n1scan measures; your agent writes the fix. Three ways to wire it in:
   claude plugin marketplace add alex00010/n1scan
   claude plugin install n1scan@n1scan
   ```
-- **MCP server** for any MCP client: `n1scan mcp` serves two tools over stdio, `n1scan_scan` (run a command through n1scan, get the findings, the proven parent and a report path) and `n1scan_diff` (compare two reports, say whether the fix is verified). For Claude Code: `claude mcp add --transport stdio n1scan -- npx -y n1scan mcp`.
+- **MCP server** for any MCP client: `n1scan mcp` serves three tools over stdio, `n1scan_scan` (run a command through n1scan, get the findings, the proven parent and a report path), `n1scan_logs` (the same from a PostgreSQL log file) and `n1scan_diff` (compare two reports, say whether the fix is verified). For Claude Code: `claude mcp add --transport stdio n1scan -- npx -y n1scan mcp`.
 - **Skill only**: copy [`skills/n1scan`](skills/n1scan/SKILL.md) into `.claude/skills/` or `.agents/skills/` (read by Claude Code, Codex, Cursor and others that support `SKILL.md`).
 
 The skill gives the agent one protocol: measure, fix the loop in the ORM, measure again with the same command, and report "verified" only when `diff` says so; never raise thresholds, edit the baseline or touch `.n1scan.yaml` to get a green check.
@@ -255,7 +269,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. Without lineage, `after:` falls back to the statement that ran on the connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), and no "parent proven" line is printed.
 6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE)` (parameterised queries: `GENERIC_PLAN` on PostgreSQL 16+, `PREPARE` with a forced generic plan on 12-15; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter, or a `lower(col)`/`upper(col)` filter, on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
-Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0). A profile shows why: a build that forwards bytes with no analysis at all costs the same, more than half the CPU goes to socket writes, and n1scan's own analysis is about 5%. n1scan belongs in development and CI, not in front of production traffic.
+Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0). A profile shows why: a build that forwards bytes with no analysis at all costs the same, more than half the CPU goes to socket writes, and n1scan's own analysis is about 5%. The proxy belongs in development and CI, not in front of production traffic; for production, [read the logs](#in-staging-or-production-read-the-server-logs) instead.
 
 ## Tested clients
 
@@ -283,6 +297,7 @@ sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and 
 ## Limitations
 
 - PostgreSQL only (MySQL is a wanted contribution).
+- `n1scan logs` needs every statement in the log for the period you analyse (`log_min_duration_statement = 0` costs log volume on a busy server), groups by session rather than by request, and cannot prove the parent query (no rows in a log).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
 - Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.
