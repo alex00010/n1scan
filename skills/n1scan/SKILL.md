@@ -48,7 +48,8 @@ away between two runs as fixed unless the cause changed: timings vary.
    whose rows the loop iterates over (`after:` / `parent_sql`; "parent
    proven" when the values match), a `fix` line (in the ORM's API when it
    recognises Prisma, Django, SQLAlchemy or Drizzle) and, when EXPLAIN
-   is possible, a suggested index.
+   is possible, a suggested index. To hand the results to a person, add
+   `--report n1scan.html` too: one self-contained page they can open.
 4. Fix the loop in the ORM, not with raw SQL, when possible:
    - Prisma: `include: { relation: true }` or a second query with `where: { id: { in: ids } }`
    - Django: `select_related` (FK, one-to-one) / `prefetch_related` (many)
