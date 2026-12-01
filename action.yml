@@ -109,7 +109,7 @@ runs:
         N1_FAIL_KINDS: ${{ inputs.fail-kinds }}
         N1_ARGS: ${{ inputs.args }}
       run: |
-        set -uo pipefail
+        set +e -uo pipefail
         out="$RUNNER_TEMP/n1scan-report"
         mkdir -p "$out"
         flags=(run --ci --env "$N1_ENV" --fail-on "$N1_FAIL_ON" --fail-kinds "$N1_FAIL_KINDS"
@@ -139,7 +139,7 @@ runs:
         MD: ${{ steps.run.outputs.markdown }}
         PR: ${{ github.event.pull_request.number }}
       run: |
-        set -uo pipefail
+        set +e -uo pipefail
         [ -f "$MD" ] || exit 0
         marker='<!-- n1scan-report -->'
         id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
