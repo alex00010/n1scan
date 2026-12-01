@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `--report n1scan.html`: the whole run as one self-contained page (no
+  scripts, no external files, light and dark themes, readable on a phone):
+  summary, query budgets, N+1 and other findings with their parent, fix and
+  index, slow queries, queries per route and the most executed shapes. Keep
+  it as a CI artifact or send it to someone who will not read JSON.
+- Container image `ghcr.io/alex00010/n1scan` (linux/amd64 and arm64,
+  distroless, non-root), published with every release.
+- Homebrew (`brew install alex00010/tap/n1scan`) and Scoop
+  (`alex00010/scoop-bucket`): both follow the latest release on their own
+  and install it in CI (macOS, Linux, Windows) before publishing.
+
 ## v0.8.0 (2026-12-01)
 
 ### Added

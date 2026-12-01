@@ -25,19 +25,23 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# Container image on GitHub's registry, for linux/amd64 and linux/arm64.
+dockers_v2:
+  - images: ["ghcr.io/alex00010/n1scan"]
+    tags: ["{{ .Version }}", "latest"]
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.title: n1scan
+      org.opencontainers.image.description: Find N+1 and slow queries by watching PostgreSQL traffic
+      org.opencontainers.image.source: https://github.com/alex00010/n1scan
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.licenses: MIT
+
 changelog:
   sort: asc
   filters:
     exclude: ["^docs:", "^test:", "^ci:"]
 
-# Uncomment once the tap / bucket repositories exist.
-# brews:
-#   - repository: { owner: alex00010, name: homebrew-tap }
-#     homepage: https://github.com/alex00010/n1scan
-#     description: Find N+1 queries by watching PostgreSQL traffic
-#     license: MIT
-# scoops:
-#   - repository: { owner: alex00010, name: scoop-bucket }
-#     homepage: https://github.com/alex00010/n1scan
-#     description: Find N+1 queries by watching PostgreSQL traffic
-#     license: MIT
+# Homebrew and Scoop are not published from here: alex00010/homebrew-tap and
+# alex00010/scoop-bucket regenerate their formula / manifest from the latest
+# release's checksums.txt on their own (no cross-repository token needed).
