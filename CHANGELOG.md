@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 (2026-12-01)
 
 ### Added
 - `--report n1scan.html`: the whole run as one self-contained page (no

@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.8.0
+      - uses: alex00010/n1scan@v0.9.0
         with:
           command: npm test
           baseline: n1scan.baseline.json
@@ -118,7 +118,7 @@ The action downloads the release binary for the runner (Linux, macOS or Windows)
 To keep the full report as a page anyone can open, add `--report n1scan.html` (one self-contained file, no scripts) through the action's `args` input and upload it:
 
 ```yaml
-      - uses: alex00010/n1scan@v0.8.0
+      - uses: alex00010/n1scan@v0.9.0
         with:
           command: npm test
           baseline: n1scan.baseline.json
