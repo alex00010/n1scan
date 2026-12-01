@@ -168,7 +168,9 @@ func finish(a *app.App, f *flags, command string, childCode *int, log io.Writer)
 			fmt.Fprintf(os.Stderr, "n1scan: --baseline: %v (create it with --update-baseline)\n", err)
 			return 2
 		}
-		df := report.Compare(base, doc, report.CompareOptions{AllowGrowth: f.allowGrowth})
+		// a baseline is often written by a different command (locally, or by
+		// the action, which wraps the command in bash -c)
+		df := report.Compare(base, doc, report.CompareOptions{AllowGrowth: f.allowGrowth, AllowDifferentCommand: true})
 		df.WriteText(log)
 		for _, path := range f.reports {
 			if strings.HasSuffix(strings.ToLower(path), ".md") {
