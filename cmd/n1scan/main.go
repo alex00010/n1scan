@@ -67,7 +67,7 @@ type flags struct {
 	minRows                                           float64
 	duplicates, noExplain, jsonOut, jsonQueries       bool
 	logMode, ci, allowRemote, noColor                 bool
-	showValues, updateBaseline                        bool
+	showValues, updateBaseline, all                   bool
 	ignore, reports                                   stringList
 	baseline, failOn, failKinds                       string
 	allowGrowth                                       float64
@@ -83,6 +83,7 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst")
 	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per connection (conn) or across all connections (global)")
 	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
+	fs.BoolVar(&f.all, "all", false, "also report duplicate, parallel (independent requests) and pagination patterns")
 	fs.Var(&f.ignore, "ignore", "regexp; skip query fingerprints that match (repeatable)")
 	fs.Float64Var(&f.minRows, "min-rows", 1000, "only suggest indexes for tables with at least this many rows")
 	fs.BoolVar(&f.noExplain, "no-explain", false, "never run EXPLAIN")
@@ -166,6 +167,7 @@ func baseOptions(f *flags) (app.Options, error) {
 		Gap:         f.gap,
 		Scope:       f.scope,
 		Duplicates:  f.duplicates,
+		All:         f.all,
 		Ignore:      ign,
 		MinRows:     f.minRows,
 		Redact:      !f.showValues,

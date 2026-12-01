@@ -36,6 +36,12 @@ const (
 	KindNPlusOne  = "n+1"       // same read shape, different values, in a burst
 	KindDuplicate = "duplicate" // same shape and same values, in a burst
 	KindBatchable = "batchable" // INSERT/UPDATE/DELETE/MERGE once per row, in a burst
+	// KindParallel: the same lookup from independent, overlapping requests on
+	// several connections, with no query on the wire that its values came from.
+	KindParallel = "parallel"
+	// KindPagination: each execution's parameter came out of the previous
+	// execution's rows (keyset pagination, cursor walks).
+	KindPagination = "pagination"
 )
 
 // Finding is a burst of repeated statements reported by the detector.

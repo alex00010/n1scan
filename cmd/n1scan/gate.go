@@ -25,10 +25,10 @@ func kindList(s string) ([]string, error) {
 		k = strings.TrimSpace(k)
 		switch k {
 		case "":
-		case event.KindNPlusOne, event.KindBatchable, event.KindDuplicate:
+		case event.KindNPlusOne, event.KindBatchable, event.KindDuplicate, event.KindParallel, event.KindPagination:
 			out = append(out, k)
 		default:
-			return nil, fmt.Errorf("--fail-kinds: unknown kind %q (n+1, batchable, duplicate)", k)
+			return nil, fmt.Errorf("--fail-kinds: unknown kind %q (n+1, batchable, duplicate, parallel, pagination)", k)
 		}
 	}
 	return out, nil

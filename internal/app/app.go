@@ -26,6 +26,7 @@ type Options struct {
 	Gap         time.Duration
 	Scope       string
 	Duplicates  bool
+	All         bool // also report duplicate, parallel and pagination bursts
 	Ignore      []*regexp.Regexp
 	MinRows     float64
 	// Redact hides literal values and bound parameters before any output
@@ -75,6 +76,7 @@ func Start(opts Options, sinks ...Sink) (*App, error) {
 		Gap:        opts.Gap,
 		Scope:      opts.Scope,
 		Duplicates: opts.Duplicates,
+		All:        opts.All,
 		Ignore:     opts.Ignore,
 		Busy: func(conn int64) bool {
 			srv := a.server()

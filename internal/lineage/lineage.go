@@ -120,6 +120,33 @@ func (s *Sample) AddRow(cells [][]byte) {
 	}
 }
 
+// Has reports whether value hash h is in column col of the sample.
+func (s *Sample) Has(col int, h uint64) bool {
+	if s == nil || col < 0 || col >= len(s.seen) || h == 0 {
+		return false
+	}
+	_, ok := s.seen[col][h]
+	return ok
+}
+
+// HasAny reports whether any of the hashes is in any column of the sample.
+func (s *Sample) HasAny(hashes []uint64) bool {
+	if s == nil {
+		return false
+	}
+	for _, h := range hashes {
+		if h == 0 {
+			continue
+		}
+		for c := range s.seen {
+			if _, ok := s.seen[c][h]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Column returns the name of column i, or "column N" when the result's
 // description was not on the wire (cached prepared statements).
 func (s *Sample) Column(i int) string {

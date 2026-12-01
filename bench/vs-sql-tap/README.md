@@ -6,7 +6,7 @@ with node-postgres as the client. The scenarios are in [`scen.mjs`](scen.mjs).
 I wrote them myself, so they may favour the cases n1scan was built for; the
 script is here so anyone can add a case or rerun it.
 
-- n1scan: v0.2.0 (rerun 1 Dec 2026), default flags unless noted.
+- n1scan: v0.2.0 and the v0.3 detector with lineage (rerun 1 Dec 2026), default flags.
 - [sql-tap](https://github.com/proto-tap/sql-tap): commit `d26d3f1` (23 Nov 2026, still its latest commit on 30 Nov),
   built from source (run on 29 Nov 2026). Its `sql-tap` client needed a small
   patch to build on Windows (`Setpgid`/`Kill` in `run.go`); `sql-tapd` built
@@ -18,21 +18,21 @@ script is here so anyone can add a case or rerun it.
 | `fixed` | one `= ANY($1)` query | clean | clean |
 | `dup` | the same query with the same value 10 times | not an N+1 (reported only with `--duplicates`) | reported as N+1 |
 | `small` | 3 repetitions | clean | clean |
-| `pool` | the N+1 spread over a 4-connection pool | N+1, but split into 4 bursts per connection (largest 5); one burst of 20 with `--scope global` | N+1 |
-| `load` | 60 independent lookups on a pool (normal traffic, not an N+1) | false positive | false positive |
+| `pool` | the N+1 spread over a 4-connection pool | v0.2.0: split into 4 bursts per connection (largest 5). v0.3: N+1 with the parent proven across connections | N+1 |
+| `load` | 60 independent lookups on a pool (normal traffic, not an N+1) | v0.2.0: false positive. v0.3: not an N+1 (no parent, overlapping requests: `parallel`) | false positive |
 | `insert` | 20 single-row INSERTs in a loop | reported as `batchable` (does not fail `--ci` unless `--fail-kinds batchable`) | not reported (SELECT only) |
 | `two` | two different loop bodies per author | both N+1, each with parent and index | both N+1 |
-| `paced` | the loop pauses 300 ms per iteration (longer than `--gap`) | not reported | not reported |
+| `paced` | the loop pauses 300 ms per iteration (longer than `--gap`) | v0.2.0: not reported. v0.3: N+1, 12 executions, parent proven | not reported |
 
 What this shows, without spin:
 
 - n1scan gives more context per finding (parent query, index) and does not
   call identical repeated queries an N+1.
 - sql-tap catches pooled N+1s by default; n1scan needs `--scope global` today.
-- Both tools flag independent parallel lookups (`load`) as an N+1 and both miss
-  loops paced slower than their window. Fixing these two needs more than
-  timing; it is the next item on the roadmap (matching child parameters
-  against the parent's result rows).
+- With v0.2.0 both tools flagged independent parallel lookups (`load`) as an
+  N+1 and both missed loops paced slower than their window. The v0.3 detector
+  fixes both by matching the loop's parameters against the parent's result
+  rows (lineage); sql-tap at `d26d3f1` still has both problems.
 - Things not measured here: MySQL/TiDB (sql-tap only), web UI (sql-tap only),
   Windows binaries (n1scan only), proxy latency of sql-tap.
 

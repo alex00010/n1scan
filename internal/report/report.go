@@ -288,6 +288,10 @@ func Label(kind string) (string, string) {
 		return "DUPLICATE", "1;33"
 	case event.KindBatchable:
 		return "BATCHABLE", "1;35"
+	case event.KindParallel:
+		return "PARALLEL", "1;36"
+	case event.KindPagination:
+		return "PAGINATION", "1;36"
 	}
 	return "N+1", "1;31"
 }

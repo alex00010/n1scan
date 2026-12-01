@@ -59,6 +59,10 @@ jobs:
         run: node clients/matrix.mjs
         env:
           N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+      - name: Detection quality gate
+        run: node eval/run.mjs --gate --no-write
+        env:
+          N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
 
       - name: Action self-test, clean run
         uses: ./
