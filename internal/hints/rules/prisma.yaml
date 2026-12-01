@@ -1,0 +1,12 @@
+id: prisma
+name: Prisma
+maintainer: alex00010
+docs: https://www.prisma.io/docs/orm/prisma-client/queries/relation-queries
+# Prisma qualifies every column with the schema: "public"."posts"."id"
+detect:
+  - '"\w+"\."\w+"\."\w+"'
+fix: >-
+  load the relation with the parent query, e.g.
+  findMany({ include: { {{.Child}}: true } }) (use your relation's name), or run one
+  findMany({ where: { {{.FK}}: { in: ids } } }) with the ids from the {{.Parent}} query
+verified: clients/node/prisma.mjs, clients/prisma7

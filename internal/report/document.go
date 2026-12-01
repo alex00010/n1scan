@@ -14,6 +14,7 @@ import (
 
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/fingerprint"
+	"github.com/alex00010/n1scan/internal/hints"
 )
 
 // Schema identifies the report document format.
@@ -79,6 +80,7 @@ type Finding struct {
 	Lineage     *event.Lineage    `json:"lineage,omitempty"`
 	Route       string            `json:"route,omitempty"`
 	Source      string            `json:"source,omitempty"`
+	Fix         *hints.Hint       `json:"fix,omitempty"`
 	Bursts      int               `json:"bursts"`
 	Executions  int               `json:"executions"`
 	MaxBurst    int               `json:"max_burst"`
@@ -126,6 +128,7 @@ func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
 			Lineage:     e.Lineage,
 			Route:       e.Route,
 			Source:      e.Source,
+			Fix:         e.Fix,
 			Bursts:      e.Bursts,
 			Executions:  e.Executions,
 			MaxBurst:    e.MaxBurst,
@@ -412,6 +415,13 @@ func mdDetails(w io.Writer, fs []*Finding) {
 			if f.Lineage != nil {
 				fmt.Fprintf(w, "%s\n\n", LineageText(f.Lineage))
 			}
+		}
+		if f.Fix != nil {
+			fmt.Fprintf(w, "Suggested %s: %s", FixLabel(f.Fix), f.Fix.Fix)
+			if f.Fix.Docs != "" {
+				fmt.Fprintf(w, " ([docs](%s))", f.Fix.Docs)
+			}
+			fmt.Fprint(w, "\n\n")
 		}
 		if sg := f.Suggestion; sg != nil && sg.DDL != "" {
 			fmt.Fprintf(w, "Suggested index (not applied; %s):\n\n```sql\n%s\n```\n", sg.Reason, sg.DDL)
