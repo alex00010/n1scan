@@ -69,6 +69,7 @@ func TestStripChannelBinding(t *testing.T) {
 }
 
 func FuzzDecoders(f *testing.F) {
+	f.Add([]byte("\x00\x02\x00\x00\x00\x01x\xff\xff\xff\xff"))
 	f.Add([]byte("p\x00s\x00\x00\x01\x00\x01\x00\x01\x00\x00\x00\x01x\x00\x00"))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		DecodeBind(b)
@@ -76,6 +77,8 @@ func FuzzDecoders(f *testing.F) {
 		DecodeError(b)
 		DecodeClose(b)
 		StripChannelBinding(frame('R', b))
+		DataRowCells(b, 16, func(int, []byte) {})
+		RowDescriptionNames(b)
 		ReadFrame(bytes.NewReader(b))
 		if f, err := ReadStartup(bytes.NewReader(b)); err == nil {
 			StartupParams(f)

@@ -46,6 +46,7 @@ type Finding struct {
 	Fingerprint string            `json:"fingerprint"`
 	Example     string            `json:"example_sql"`
 	Parent      string            `json:"parent_sql,omitempty"`
+	Lineage     *event.Lineage    `json:"lineage,omitempty"`
 	Bursts      int               `json:"bursts"`
 	Executions  int               `json:"executions"`
 	MaxBurst    int               `json:"max_burst"`
@@ -90,6 +91,7 @@ func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
 			Fingerprint: e.Fingerprint,
 			Example:     e.Example,
 			Parent:      e.Parent,
+			Lineage:     e.Lineage,
 			Bursts:      e.Bursts,
 			Executions:  e.Executions,
 			MaxBurst:    e.MaxBurst,
@@ -363,6 +365,9 @@ func mdDetails(w io.Writer, fs []*Finding) {
 		fmt.Fprintf(w, "**%d. %s** `%s`, %s, largest burst %d\n\n```sql\n%s\n```\n", i+1, mdKind(f.Kind), f.ID, plural(f.Executions, "execution", "executions"), f.MaxBurst, Short(f.Example, 1000))
 		if f.Parent != "" {
 			fmt.Fprintf(w, "Runs after:\n\n```sql\n%s\n```\n", Short(f.Parent, 1000))
+			if f.Lineage != nil {
+				fmt.Fprintf(w, "%s\n\n", LineageText(f.Lineage))
+			}
 		}
 		if sg := f.Suggestion; sg != nil && sg.DDL != "" {
 			fmt.Fprintf(w, "Suggested index (not applied; %s):\n\n```sql\n%s\n```\n", sg.Reason, sg.DDL)

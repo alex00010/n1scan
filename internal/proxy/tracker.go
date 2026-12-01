@@ -12,6 +12,7 @@ import (
 
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/fingerprint"
+	"github.com/alex00010/n1scan/internal/lineage"
 	"github.com/alex00010/n1scan/internal/pgwire"
 )
 
@@ -33,6 +34,8 @@ type item struct {
 	tag    string
 	stmts  []string // simple query split at top-level semicolons
 	idx    int      // next statement of stmts to complete
+	phash  []uint64 // parameter value hashes (extended protocol)
+	sample *lineage.Sample
 }
 
 type stmt struct {
@@ -44,6 +47,7 @@ type portal struct {
 	sql    string
 	params []string
 	vkey   uint64
+	phash  []uint64
 }
 
 // tracker follows one connection's protocol state and emits a Query for every
@@ -110,6 +114,7 @@ func (t *tracker) client(f pgwire.Frame) {
 		}
 		st := t.stmts[b.Statement]
 		params := make([]string, len(b.Params))
+		phash := make([]uint64, len(b.Params))
 		h := fnv.New64a()
 		for i, v := range b.Params {
 			var oid uint32
@@ -117,6 +122,7 @@ func (t *tracker) client(f pgwire.Frame) {
 				oid = st.oids[i]
 			}
 			params[i] = renderParam(v, b.Formats[i], oid)
+			phash[i] = lineage.Hash(v)
 			if v == nil {
 				h.Write([]byte{0xff})
 			} else {
@@ -126,10 +132,10 @@ func (t *tracker) client(f pgwire.Frame) {
 				h.Write(v)
 			}
 		}
-		t.portals[b.Portal] = portal{sql: st.sql, params: params, vkey: h.Sum64()}
+		t.portals[b.Portal] = portal{sql: st.sql, params: params, vkey: h.Sum64(), phash: phash}
 	case 'E':
 		p := t.portals[pgwire.DecodeExecute(f.Body())]
-		t.push(item{kind: itemExec, sql: p.sql, params: p.params, vkey: p.vkey, sent: now})
+		t.push(item{kind: itemExec, sql: p.sql, params: p.params, vkey: p.vkey, phash: p.phash, sent: now})
 	case 'S':
 		t.push(item{kind: itemSync, sent: now})
 	case 'F':
@@ -157,6 +163,39 @@ func (t *tracker) server(f pgwire.Frame) {
 		}()
 	}
 	switch f.Type {
+	case 'D': // DataRow: hash the first rows for lineage (bounded work)
+		if f.Partial {
+			return
+		}
+		t.mu.Lock()
+		if len(t.queue) > 0 {
+			head := &t.queue[0]
+			if head.kind == itemSimple || head.kind == itemExec {
+				if head.sample == nil {
+					head.sample = &lineage.Sample{}
+				}
+				if head.sample.Rows < lineage.MaxRows {
+					var cells [lineage.MaxCols][]byte
+					n := 0
+					if pgwire.DataRowCells(f.Body(), lineage.MaxCols, func(i int, c []byte) { cells[i] = c; n = i + 1 }) {
+						head.sample.AddRow(cells[:n])
+					}
+				}
+			}
+		}
+		t.mu.Unlock()
+	case 'T': // RowDescription: column names for the lineage message
+		t.mu.Lock()
+		if len(t.queue) > 0 {
+			head := &t.queue[0]
+			if head.kind == itemSimple || head.kind == itemExec {
+				if head.sample == nil {
+					head.sample = &lineage.Sample{}
+				}
+				head.sample.Names = pgwire.RowDescriptionNames(f.Body())
+			}
+		}
+		t.mu.Unlock()
 	case 'C', 'I', 's': // CommandComplete, EmptyQueryResponse, PortalSuspended
 		tag := ""
 		if f.Type == 'C' {
@@ -172,6 +211,7 @@ func (t *tracker) server(f pgwire.Frame) {
 					it.sql = head.stmts[head.idx]
 					it.tag = tag
 					head.idx++
+					head.sample = nil // the next statement gets its own
 					t.finishLocked(it, false)
 				}
 			case itemExec:
@@ -249,6 +289,10 @@ func (t *tracker) finishLocked(it item, extended bool) {
 		Duration:    now.Sub(start),
 		Tag:         it.tag,
 		Err:         it.err,
+		ParamHashes: it.phash,
+	}
+	if it.sample != nil && it.sample.Rows > 0 {
+		q.Sample = it.sample
 	}
 	if !extended {
 		h := fnv.New64a()
@@ -257,6 +301,12 @@ func (t *tracker) finishLocked(it item, extended bool) {
 			h.Write([]byte{0})
 		}
 		q.ValuesKey = h.Sum64()
+		if len(fp.Values) > 0 {
+			q.ParamHashes = make([]uint64, len(fp.Values))
+			for i, v := range fp.Values {
+				q.ParamHashes[i] = lineage.HashString(v)
+			}
+		}
 	}
 	if t.emit != nil {
 		t.emit(q)

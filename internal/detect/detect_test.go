@@ -2,11 +2,13 @@ package detect
 
 import (
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/fingerprint"
+	"github.com/alex00010/n1scan/internal/lineage"
 )
 
 type rec struct{ fs []event.Finding }
@@ -210,5 +212,28 @@ func TestSlowStatementsStayInOneBurst(t *testing.T) {
 	d.Flush()
 	if len(r.fs) != 2 || r.fs[1].Count != 6 {
 		t.Fatalf("want one burst of 6 slow statements, got %+v", r.fs)
+	}
+}
+
+func TestLineageChoosesParent(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	parent := q(1, "SELECT id FROM authors ORDER BY id", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 10; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	// an unrelated statement runs between the parent and the loop
+	d.Observe(q(1, "SELECT now()", 0, t0.Add(time.Millisecond)))
+	for i := 1; i <= 10; i++ {
+		c := q(1, "SELECT * FROM posts WHERE author_id = $1", uint64(i), t0.Add(time.Duration(i+1)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i))}
+		d.Observe(c)
+	}
+	d.Flush()
+	last := r.fs[len(r.fs)-1]
+	if last.ParentSQL != parent.SQL || last.Lineage == nil || last.Lineage.Matched != 10 || !last.Lineage.InOrder || last.Lineage.Column != "id" {
+		t.Fatalf("parent %q lineage %+v", last.ParentSQL, last.Lineage)
 	}
 }

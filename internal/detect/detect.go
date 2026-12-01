@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/lineage"
 )
 
 // Scope decides which executions can belong to the same burst.
@@ -38,12 +39,14 @@ type key struct {
 }
 
 type burst struct {
-	f        event.Finding
-	values   map[uint64]struct{}
-	lastEnd  time.Time
-	lastConn int64
-	reported bool
-	before   []recentQ // statements seen on the connection before the burst began
+	f          event.Finding
+	values     map[uint64]struct{}
+	lastEnd    time.Time
+	lastConn   int64
+	reported   bool
+	params     lineage.Values // distinct parameter values, for lineage
+	lineageCol string
+	before     []recentQ // statements seen on the connection before the burst began
 }
 
 // Detector is safe for concurrent use.
@@ -57,7 +60,10 @@ type Detector struct {
 	nextID int64
 }
 
-type recentQ struct{ fp, sql string }
+type recentQ struct {
+	fp, sql string
+	sample  *lineage.Sample
+}
 
 const recentKeep = 8
 
@@ -148,6 +154,7 @@ func (d *Detector) Observe(q event.Query) {
 		d.bursts[k] = b
 	}
 	d.remember(q)
+	b.params.Add(q.ParamHashes)
 	b.f.Count++
 	b.f.LastSQL = q.SQL
 	b.f.LastParams = q.Params
@@ -167,7 +174,7 @@ func (d *Detector) Observe(q event.Query) {
 		if b.f.Kind != event.KindDuplicate || d.cfg.Duplicates {
 			d.nextID++
 			b.f.ID = d.nextID
-			b.f.ParentSQL = d.parentLocked(b, q.ConnID)
+			b.f.ParentSQL, b.f.Lineage = d.parentLocked(b, q.ConnID)
 			b.reported = true
 			out = append(out, b.f)
 		}
@@ -179,7 +186,42 @@ func (d *Detector) Observe(q event.Query) {
 // parentLocked returns the statement that ran on the same connection just
 // before this burst started and is not itself part of an open burst there:
 // usually the "1" of the N+1, the query whose rows the loop iterates over.
-func (d *Detector) parentLocked(b *burst, conn int64) string {
+//
+// When an earlier result on the connection contains the loop's parameter
+// values, that statement is the parent and the evidence is returned too.
+func (d *Detector) parentLocked(b *burst, conn int64) (string, *event.Lineage) {
+	vals := b.params.Order()
+	var best lineage.Match
+	bestSQL := ""
+	for i := len(b.before) - 1; i >= 0; i-- {
+		r := b.before[i]
+		if r.sample == nil || r.fp == b.f.Fingerprint {
+			continue
+		}
+		if m, ok := r.sample.Best(vals); ok && (bestSQL == "" || betterMatch(m, best)) {
+			best, bestSQL = m, r.sql
+			best.Column = m.Column
+			b.lineageCol = r.sample.Column(m.Column)
+		}
+	}
+	if bestSQL != "" {
+		return bestSQL, &event.Lineage{Param: best.Param + 1, Column: b.lineageCol, Matched: best.Matched, Of: best.Of, InOrder: best.InOrder}
+	}
+	return d.guessParentLocked(b, conn), nil
+}
+
+func betterMatch(a, b lineage.Match) bool {
+	// strictly better only: on a tie the more recent statement (seen first) wins
+	ra, rb := a.Matched*b.Of, b.Matched*a.Of
+	if ra != rb {
+		return ra > rb
+	}
+	return a.InOrder && !b.InOrder
+}
+
+// guessParentLocked is the fallback without lineage: the previous statement
+// on the connection that is not a sibling loop body.
+func (d *Detector) guessParentLocked(b *burst, conn int64) string {
 	for i := len(b.before) - 1; i >= 0; i-- {
 		r := b.before[i]
 		if r.fp == b.f.Fingerprint {
@@ -200,9 +242,12 @@ func (d *Detector) parentLocked(b *burst, conn int64) string {
 func (d *Detector) remember(q event.Query) {
 	rs := d.recent[q.ConnID]
 	if n := len(rs); n > 0 && rs[n-1].fp == q.Fingerprint {
+		if q.Sample != nil && rs[n-1].sample == nil {
+			rs[n-1].sample = q.Sample
+		}
 		return
 	}
-	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL})
+	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL, sample: q.Sample})
 	if len(rs) > recentKeep {
 		rs = rs[len(rs)-recentKeep:]
 	}
@@ -265,6 +310,10 @@ func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
 	f := b.f
 	f.Kind = kindOf(f.Fingerprint, f.Distinct)
 	f.Final = true
+	if p, l := d.parentLocked(b, b.lastConn); l != nil {
+		// more values are known now than when the burst was first reported
+		f.ParentSQL, f.Lineage = p, l
+	}
 	return f, true
 }
 

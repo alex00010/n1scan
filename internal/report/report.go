@@ -20,6 +20,7 @@ type Entry struct {
 	Fingerprint string            `json:"fingerprint"`
 	Example     string            `json:"example_sql"`
 	Parent      string            `json:"parent_sql,omitempty"`
+	Lineage     *event.Lineage    `json:"lineage,omitempty"`
 	Params      []string          `json:"example_params,omitempty"`
 	Distinct    int               `json:"distinct_values"`
 	Bursts      int               `json:"bursts"`
@@ -83,12 +84,15 @@ func (s *Summary) AddFinding(f event.Finding) {
 	defer s.mu.Unlock()
 	e := s.entries[f.Fingerprint]
 	if e == nil {
-		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams, Parent: f.ParentSQL}
+		e = &Entry{Kind: f.Kind, Fingerprint: f.Fingerprint, Example: f.FirstSQL, Params: f.FirstParams, Parent: f.ParentSQL, Lineage: f.Lineage}
 		s.entries[f.Fingerprint] = e
 		s.order = append(s.order, f.Fingerprint)
 	}
 	if f.Kind != event.KindDuplicate {
 		e.Kind = f.Kind
+	}
+	if f.Lineage != nil && (e.Lineage == nil || f.Lineage.Matched > e.Lineage.Matched) {
+		e.Lineage, e.Parent = f.Lineage, f.ParentSQL
 	}
 	if f.Distinct > e.Distinct {
 		e.Distinct = f.Distinct
@@ -215,6 +219,9 @@ func (t *Text) Finding(f event.Finding) {
 	if f.ParentSQL != "" {
 		fmt.Fprintf(t.w, "    %s %s\n", t.c("2", "after:"), Short(f.ParentSQL, 200))
 	}
+	if f.Lineage != nil {
+		fmt.Fprintf(t.w, "    %s\n", t.c("2", LineageText(f.Lineage)))
+	}
 	if len(f.FirstParams) > 0 {
 		fmt.Fprintf(t.w, "    params: %s … %s\n", strings.Join(f.FirstParams, ", "), strings.Join(f.LastParams, ", "))
 	} else if f.Distinct > 1 {
@@ -255,11 +262,23 @@ func (t *Text) Summary(s *Summary) {
 		if e.Parent != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "after:"), Short(e.Parent, 300))
 		}
+		if e.Lineage != nil {
+			fmt.Fprintf(t.w, "     %s\n", t.c("2", LineageText(e.Lineage)))
+		}
 		if e.Suggestion != nil && e.Suggestion.DDL != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("1;32", "index:"), e.Suggestion.DDL)
 		}
 	}
 	fmt.Fprintln(t.w)
+}
+
+// LineageText explains the lineage evidence in one line.
+func LineageText(l *event.Lineage) string {
+	order := ""
+	if l.InOrder {
+		order = ", in row order"
+	}
+	return fmt.Sprintf("parent proven: %d/%d values of $%d came from its column %q%s", l.Matched, l.Of, l.Param, l.Column, order)
 }
 
 // Label returns the display name and ANSI colour of a finding kind.
