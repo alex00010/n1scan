@@ -13,19 +13,21 @@ n1scan is a small local proxy. Point your app at it instead of at Postgres; it f
 
 ```text
 $ n1scan run -- npm run demo
-N+1 01:55:25 conn 1: same query 5+ times in 42.2ms
+N+1 03:56:27 conn 1: same query 5+ times in 50.0ms
     SELECT COUNT(*) AS "_count$_all" FROM (SELECT "public"."posts"."id" FROM "public"."posts" WHERE "public"."posts"."author_id" = $1 OFFSET $2) AS "sub"
     after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+    parent proven: 5/5 values of $1 came from its column "id", in row order
     values: 5 distinct so far (hidden; --show-values prints them)
     index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
-    sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition
-slow: 50 authors in 749 ms
+    sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition; the index also adds a little work to every write on the table
+slow: 50 authors in 738 ms
 
-n1scan summary: 51 queries on 1 connection in 1.44s
+n1scan summary: 51 queries on 1 connection in 2.40s
 
-  1. N+1  50 executions in 1 burst(s), largest 50, 329.0ms spent
+  1. N+1  50 executions in 1 burst(s), largest 50, 412.6ms spent
      select count(*) as "_count$_all" from (select "public"."posts"."id" from "public"."posts" where "public"."posts"."author_id" = ? offset ?) as "sub"
      after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+     parent proven: 50/50 values of $1 came from its column "id", in row order
      index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
 ```
 
@@ -90,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.2.1
+      - uses: alex00010/n1scan@v0.3.0
         with:
           command: npm test
           baseline: n1scan.baseline.json

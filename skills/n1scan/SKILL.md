@@ -58,7 +58,7 @@ or a binary from https://github.com/alex00010/n1scan/releases.
 ## CI
 
 ```yaml
-- uses: alex00010/n1scan@v0.2.1
+- uses: alex00010/n1scan@v0.3.0
   with:
     command: npm test
     baseline: n1scan.baseline.json   # created on first run; commit it

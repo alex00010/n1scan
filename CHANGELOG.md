@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased (v0.3.0)
+## v0.3.0 (2026-12-01)
+
+Detector v2: n1scan proves which query a loop iterates over, and uses that
+proof to stop guessing.
 
 ### Added
 - Lineage: n1scan hashes the first rows of every result and proves which
