@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.1 (2026-12-01)
 
 ### Added
 - `n1scan demo`: a small app with an N+1 against a simulated PostgreSQL
