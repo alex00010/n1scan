@@ -237,3 +237,24 @@ func TestLineageChoosesParent(t *testing.T) {
 		t.Fatalf("parent %q lineage %+v", last.ParentSQL, last.Lineage)
 	}
 }
+
+func TestLineageAcrossConnections(t *testing.T) {
+	r := &rec{}
+	d := New(Config{Scope: ScopeGlobal}, r.add)
+	parent := q(7, "SELECT id FROM authors", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 8; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	for i := 1; i <= 8; i++ {
+		c := q(int64(i%3), "SELECT * FROM posts WHERE author_id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i))}
+		d.Observe(c)
+	}
+	d.Flush()
+	last := r.fs[len(r.fs)-1]
+	if last.ParentSQL != parent.SQL || last.Lineage == nil || last.Lineage.Matched != 8 {
+		t.Fatalf("parent %q lineage %+v", last.ParentSQL, last.Lineage)
+	}
+}

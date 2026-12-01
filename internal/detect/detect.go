@@ -57,6 +57,7 @@ type Detector struct {
 	mu     sync.Mutex
 	bursts map[key]*burst
 	recent map[int64][]recentQ // last statements per connection, newest last
+	pool   []recentQ           // last row-bearing statements on any connection, newest last
 	nextID int64
 }
 
@@ -66,6 +67,10 @@ type recentQ struct {
 }
 
 const recentKeep = 8
+
+// poolKeep is how many results from any connection are kept, so that a loop
+// spread over a connection pool can still be traced to its parent.
+const poolKeep = 32
 
 // New returns a detector that calls notify when a burst crosses the threshold
 // (Final=false) and again when it ends (Final=true).
@@ -204,6 +209,19 @@ func (d *Detector) parentLocked(b *burst, conn int64) (string, *event.Lineage) {
 			b.lineageCol = r.sample.Column(m.Column)
 		}
 	}
+	if bestSQL == "" {
+		// the parent may have run on another connection of the pool
+		for i := len(d.pool) - 1; i >= 0; i-- {
+			r := d.pool[i]
+			if r.fp == b.f.Fingerprint {
+				continue
+			}
+			if m, ok := r.sample.Best(vals); ok && (bestSQL == "" || betterMatch(m, best)) {
+				best, bestSQL = m, r.sql
+				b.lineageCol = r.sample.Column(m.Column)
+			}
+		}
+	}
 	if bestSQL != "" {
 		return bestSQL, &event.Lineage{Param: best.Param + 1, Column: b.lineageCol, Matched: best.Matched, Of: best.Of, InOrder: best.InOrder}
 	}
@@ -248,6 +266,12 @@ func (d *Detector) remember(q event.Query) {
 		return
 	}
 	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL, sample: q.Sample})
+	if q.Sample != nil {
+		d.pool = append(d.pool, rs[len(rs)-1])
+		if len(d.pool) > poolKeep {
+			d.pool = d.pool[len(d.pool)-poolKeep:]
+		}
+	}
 	if len(rs) > recentKeep {
 		rs = rs[len(rs)-recentKeep:]
 	}
