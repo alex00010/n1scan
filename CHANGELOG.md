@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1 (2026-12-01)
+
+### Fixed
+- `n1scan logs` prints findings once, in the summary, instead of a live
+  stream followed by index suggestions bunched at the end.
+- The summary no longer says "0µs spent" when the log has no durations
+  (`log_statement = 'all'`).
+
 ## v0.6.0 (2026-12-01)
 
 ### Added
