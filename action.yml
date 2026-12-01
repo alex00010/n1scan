@@ -19,7 +19,7 @@ inputs:
     description: With a baseline, what fails the job - new, worse (new or grown) or any.
     default: new
   fail-kinds:
-    description: Finding kinds that can fail the job (n+1, batchable, duplicate), comma-separated.
+    description: Finding kinds that can fail the job (n+1, batchable, duplicate, slow), comma-separated.
     default: n+1
   args:
     description: Extra n1scan flags, e.g. "--threshold 10 --scope global".

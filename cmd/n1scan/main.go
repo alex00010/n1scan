@@ -27,13 +27,13 @@ import (
 
 var version = "dev"
 
-const usage = `n1scan - find N+1 queries by watching your app's PostgreSQL traffic.
+const usage = `n1scan - find N+1 and slow queries by watching your app's PostgreSQL traffic.
 
 Usage:
   n1scan [flags]                 run the proxy (live screen in a terminal)
   n1scan run [flags] -- CMD...   run CMD with $DATABASE_URL pointed at the proxy,
                                  print a report when it exits
-  n1scan logs [flags] FILE...    find N+1 queries in PostgreSQL server logs
+  n1scan logs [flags] FILE...    find N+1 and slow queries in PostgreSQL server logs
                                  (staging or production, no proxy needed)
   n1scan diff [flags] BASE HEAD  compare two reports written with --report
   n1scan demo                    see it work in seconds (simulated database)
@@ -68,7 +68,7 @@ func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 type flags struct {
 	listen, upstream, upstreamSSL, dsn, scope, envVar string
 	threshold                                         int
-	gap                                               time.Duration
+	gap, slow                                         time.Duration
 	minRows                                           float64
 	duplicates, noExplain, jsonOut, jsonQueries       bool
 	logMode, ci, allowRemote, noColor                 bool
@@ -88,6 +88,7 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.StringVar(&f.dsn, "dsn", "", "connection string of the real server, used for read-only EXPLAIN (index suggestions)")
 	fs.IntVar(&f.threshold, "threshold", 5, "repetitions of one query shape that count as N+1")
 	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst")
+	fs.DurationVar(&f.slow, "slow", 100*time.Millisecond, "report query shapes with an execution at least this long (0 turns it off)")
 	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per connection (conn) or across all connections (global)")
 	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
 	fs.BoolVar(&f.all, "all", false, "also report duplicate, parallel (independent requests) and pagination patterns")
@@ -184,6 +185,7 @@ func baseOptions(f *flags) (app.Options, error) {
 		All:         f.all,
 		Ignore:      ign,
 		MinRows:     f.minRows,
+		Slow:        f.slow,
 		Redact:      !f.showValues,
 	}, nil
 }

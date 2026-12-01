@@ -5,9 +5,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
 
-**Find N+1 queries by watching your app's PostgreSQL traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
+**Find N+1 queries by watching your app's PostgreSQL traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. Slow queries too, with the index that would fix them. One binary, no code changes, any language or ORM.**
 
-n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. Query values never appear in its output unless you ask for them.
+n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. It also lists the queries that took 100 ms or more, with the same index suggestion. Query values never appear in its output unless you ask for them.
 
 ![n1scan demo: a loop of count queries, the parent query proven, then the fix](docs/demo-cli.gif)
 
@@ -137,6 +137,7 @@ budgets:
     max_queries: 2000
     max_unique_queries: 300
     max_n1: 0
+    max_slow: 0         # query shapes with an execution of --slow or more
   - route: GET /api/orders      # needs sqlcommenter / query-log tags
     max_queries: 40
     max_burst: 3
@@ -161,6 +162,8 @@ kubectl logs db-0 | n1scan logs --ci --report n1.md        # stdin; --baseline a
 ```
 
 Each query of a loop is fast, which is why the slow-query log never catches it, so the server has to log every statement for a while: `log_min_duration_statement = 0` (or `log_statement = 'all'`), per database if you like (`ALTER DATABASE shop SET log_min_duration_statement = 0`). Bind parameters are logged by default and tell a loop over different ids from the same query repeated. Statements are grouped per session (`%p` or `%c` in `log_line_prefix`; the default `'%m [%p] '` works, `%t` works with coarser grouping), and `--dsn` adds index suggestions from a read-only `EXPLAIN`.
+
+Slow queries need far less: the usual production setting (`log_min_duration_statement = 250ms`, or any value) already logs every statement above it with its duration, and `n1scan logs` lists the slowest query shapes, with an index suggestion when `--dsn` is given. Schema changes and maintenance (`CREATE INDEX`, `VACUUM`, `COMMIT`) are left out.
 
 From logs n1scan shows the statement each session ran before the loop, but cannot prove it is the parent: the proof needs the rows, which only the proxy sees. Tested against the real logs of all 13 clients of the matrix, in stderr, csvlog and jsonlog, with both settings ([results](clients/MATRIX-RESULTS-LOGS.md)).
 
@@ -218,6 +221,9 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `duplicate` | the same query with the same values, again and again (only with `--duplicates` or `--all`) | no |
 | `parallel` | the same lookup from independent requests overlapping on several connections, with no parent query its values came from (only with `--all`) | no |
 | `pagination` | each execution's value came from the previous execution's rows, as in keyset pagination (only with `--all`) | no |
+| `slow` | a read or write query shape with an execution of `--slow` (100 ms) or more; reported with how many of its executions were slow, the longest, the average and an index suggestion | no (`--fail-kinds slow` or `max_slow` in a budget) |
+
+Slow queries do not fail CI by default because timings vary between runs and machines. To gate on them, add `slow` to `--fail-kinds` (with a baseline, only a query shape that was not slow before fails) or set `max_slow` in `.n1scan.yaml`.
 
 ### The fix, in your ORM's words
 
@@ -244,6 +250,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 | `--threshold` | `5` | repetitions of one query shape that count as N+1 |
 | `--gap` | `200ms` | longest pause between repetitions in one burst |
 | `--scope` | `conn` | group per connection, or `global` (catches N+1 spread over a pool) |
+| `--slow` | `100ms` | report query shapes with an execution at least this long; `0` turns it off |
 | `--duplicates` | off | also report identical queries repeated with identical values |
 | `--all` | off | also report duplicate, parallel and pagination patterns (they never fail `--ci`) |
 | `--ignore` | | regexp on the normalised query; repeatable |
@@ -256,7 +263,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 | `--baseline FILE` | | compare with an earlier report; with `--ci` only new findings fail |
 | `--update-baseline` | off | write `--baseline` from this run instead of comparing |
 | `--fail-on` | `new` | with a baseline: `new`, `worse` (new or grown) or `any` |
-| `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate`, `parallel`, `pagination` |
+| `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate`, `parallel`, `pagination`, `slow` |
 | `--allow-growth` | `20` | percent a known finding's largest burst may grow before it is `worse` |
 | `--config FILE` | `.n1scan.yaml` if present | query budgets (see above) |
 
@@ -285,19 +292,38 @@ Run it yourself: `node clients/matrix.mjs` (see [CONTRIBUTING.md](CONTRIBUTING.m
 
 | | Works for any stack | No code changes | Finds N+1 | Suggests index | CI baseline / diff | Windows |
 |---|---|---|---|---|---|---|
-| **n1scan** | yes (PostgreSQL wire) | yes | yes, with the parent query | yes | yes, plus a GitHub Action | yes |
+| **n1scan** | yes (PostgreSQL wire or logs) | yes | yes, with the parent query | yes | yes, plus a GitHub Action | yes |
 | [sql-tap](https://github.com/proto-tap/sql-tap) | yes (PostgreSQL, MySQL, TiDB wire) | yes | yes | no | `diff` of reports | no |
 | ORM-specific detectors (Bullet, nplusone, debug toolbars) | one framework each | add a library | yes | no | varies | yes |
 | `pg_stat_statements` | yes | server extension | shows totals, not bursts | no | no | yes |
 | `auto_explain` / slow-query log | yes | server config | no (each query is fast) | no | no | yes |
 | APM N+1 detection | per-language SDK | add an SDK | yes | varies | no | yes |
 
-sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and a live web UI, which n1scan does not have. A side-by-side run on nine query patterns, with the script and the cases where each tool wins or fails, is in [bench/vs-sql-tap](bench/vs-sql-tap/README.md).
+### n1scan and sql-tap
+
+sql-tap is the closest tool: also a wire proxy you point your app at, with no code changes.
+
+| | n1scan | sql-tap |
+|---|---|---|
+| Databases | PostgreSQL | PostgreSQL, MySQL, TiDB |
+| Live view | terminal | terminal and web |
+| N+1 loops | yes, with the parent query proven from its rows | yes |
+| [Benchmark](bench/vs-sql-tap/README.md): 9 query patterns | 9 right | 5 right: counts identical repeated queries and independent parallel lookups as N+1, misses a loop that pauses between items and write loops |
+| Slow queries | yes, with an index suggestion | yes |
+| Index suggestion | `CREATE INDEX` from a read-only `EXPLAIN` | you run `EXPLAIN` / `EXPLAIN ANALYZE` from the screen |
+| Fix in the ORM's terms | Prisma, Django, SQLAlchemy, Drizzle | no |
+| Staging and production, without a proxy | reads PostgreSQL's logs | no |
+| CI | baseline file (only new findings fail), GitHub Action with a pull request comment, query budgets | exit code with `-ci`, `diff` of two reports |
+| Coding agents | MCP server, skill, Claude Code plugin | skill |
+| Release binaries | Linux, macOS, Windows | Linux, macOS |
+
+sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns were written by n1scan's author, so they may favour the cases n1scan was built for; the script is there so anyone can add a case or rerun it. If you need MySQL or a web UI, sql-tap has them and n1scan does not.
 
 ## Limitations
 
 - PostgreSQL only (MySQL is a wanted contribution).
-- `n1scan logs` needs every statement in the log for the period you analyse (`log_min_duration_statement = 0` costs log volume on a busy server), groups by session rather than by request, and cannot prove the parent query (no rows in a log).
+- Slow-query times are measured at the proxy (server time plus the local hop, tens of microseconds) or taken from the log; they vary between runs, which is why slow queries do not fail `--ci` unless you ask.
+- To find N+1 loops, `n1scan logs` needs every statement in the log for the period you analyse (`log_min_duration_statement = 0` costs log volume on a busy server), groups by session rather than by request, and cannot prove the parent query (no rows in a log).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
 - Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.

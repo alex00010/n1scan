@@ -29,6 +29,12 @@ logged (`log_min_duration_statement = 0`) and run `n1scan logs FILE` (or the
 it shows is the statement just before the loop, not a proven one. Then fix and
 verify locally with the protocol below.
 
+Reports also list `slow` findings: query shapes with an execution of 100 ms
+or more (`--slow`), with an index proposal when there is one. A log with the
+usual `log_min_duration_statement` (e.g. 250ms) is enough for those. Treat
+an index as a proposal for the user, and do not count a slow query that went
+away between two runs as fixed unless the cause changed: timings vary.
+
 ## Protocol
 
 1. Pick a command that exercises the code path and reads `DATABASE_URL`

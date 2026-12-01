@@ -464,3 +464,21 @@ func TestHiddenBurstIsReconsideredAtClose(t *testing.T) {
 		t.Fatalf("the loop's parent is proven by the end (16/19 values): %+v", r.fs)
 	}
 }
+
+func TestCanBeSlow(t *testing.T) {
+	for fp, want := range map[string]bool{
+		"select * from posts where id = ?":           true,
+		"with x as (select ?) select * from x":       true,
+		"update posts set title = ? where id = ?":    true,
+		"insert into posts (title) values (?)":       true,
+		"create index concurrently on posts (title)": false,
+		"commit":                    false,
+		"vacuum analyze posts":      false,
+		"truncate posts":            false,
+		"alter table posts add c ?": false,
+	} {
+		if CanBeSlow(fp) != want {
+			t.Errorf("CanBeSlow(%q) = %v", fp, !want)
+		}
+	}
+}

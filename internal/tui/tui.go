@@ -186,6 +186,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rows[f.Fingerprint] = r
 			m.order = append(m.order, f.Fingerprint)
 		}
+		if f.Kind == event.KindSlow {
+			// one event per slow execution; a shape that is also a loop
+			// keeps its loop row
+			if r.kind == "" || r.kind == event.KindSlow {
+				r.kind = event.KindSlow
+				r.count++
+				r.total += f.Total
+				r.last = time.Now()
+				if f.Suggestion != nil {
+					r.sugg = f.Suggestion
+				}
+				m.sortRows()
+			}
+			return m, nil
+		}
+		if r.kind == event.KindSlow {
+			// slow executions were counted; the loop's own numbers replace them
+			r.count, r.total, r.bursts = 0, 0, 0
+			r.kind = ""
+		}
 		if r.kind == "" || (r.kind != event.KindNPlusOne && f.Kind != event.KindDuplicate) {
 			r.kind = f.Kind
 		}
@@ -257,6 +277,7 @@ var (
 	red        = lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Bold(true)
 	yellow     = lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Bold(true)
 	green      = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	blue       = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	selStyle   = lipgloss.NewStyle().Background(lipgloss.Color("236"))
 	section    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
 )
@@ -313,6 +334,8 @@ func (m *Model) View() string {
 			label = dim.Render("PAR ")
 		case event.KindPagination:
 			label = dim.Render("PAGE")
+		case event.KindSlow:
+			label = blue.Render("SLOW")
 		}
 		live := ""
 		if r.live > 0 {

@@ -66,3 +66,30 @@ budgets:
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestMaxSlow(t *testing.T) {
+	c, err := Load(write(t, "budgets:\n  - max_slow: 0\n  - route: GET /orders\n    max_slow: 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &report.Document{
+		Queries: 10,
+		Findings: []report.Finding{
+			{Kind: event.KindSlow, Route: "GET /orders"},
+			{Kind: event.KindSlow, Route: "GET /users"},
+			{Kind: event.KindNPlusOne, Route: "GET /orders"},
+		},
+	}
+	got := c.Evaluate(d)
+	if len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	for _, r := range got {
+		switch {
+		case r.Budget == "whole run" && (r.Actual != 2 || r.OK):
+			t.Errorf("whole run: %+v", r)
+		case r.Budget == "GET /orders" && (r.Actual != 1 || !r.OK):
+			t.Errorf("route: %+v", r)
+		}
+	}
+}

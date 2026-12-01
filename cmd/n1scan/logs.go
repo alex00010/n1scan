@@ -18,7 +18,7 @@ import (
 
 const logsUsage = `Usage: n1scan logs [flags] FILE...   (- or nothing reads stdin)
 
-Finds N+1 queries in PostgreSQL server logs: staging, production or a CI
+Finds N+1 and slow queries in PostgreSQL server logs: staging, production or a CI
 database, with no proxy and no change to the app. Each query of a loop is
 fast, so the slow-query log alone never shows it; with every statement
 logged, n1scan groups them per session the same way it does on the wire.
@@ -31,6 +31,11 @@ tell a loop over different values from repeated identical queries.
 Formats: stderr with a log_line_prefix holding a timestamp (%m is best, %t
 works with coarser grouping) and the process id (%p) or session id (%c);
 csvlog; jsonlog. Gzipped files are read as they are.
+
+Slow queries need only the usual setting: with log_min_duration_statement
+at any value (250ms is common in production), every statement above it is
+logged with its duration, and n1scan lists the shapes that took --slow or
+more, with an index suggestion when --dsn is given.
 
 Not available from logs: the proof of which query a loop came from (that
 needs the rows, which only the proxy sees). The parent shown is the
@@ -53,6 +58,7 @@ func logsCmd(args []string) int {
 	fs.IntVar(&f.threshold, "threshold", 5, "repetitions of one query shape that count as N+1")
 	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst (at least 1.1s when the log has whole-second timestamps)")
 	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per session (conn) or across all sessions (global)")
+	fs.DurationVar(&f.slow, "slow", 100*time.Millisecond, "report query shapes with a logged duration at least this long (0 turns it off)")
 	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
 	fs.BoolVar(&f.all, "all", false, "also report duplicate, parallel and pagination patterns")
 	fs.Var(&f.ignore, "ignore", "regexp; skip query fingerprints that match (repeatable)")
