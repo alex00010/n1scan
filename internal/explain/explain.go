@@ -36,6 +36,7 @@ type Explainer struct {
 	mu      sync.Mutex
 	conn    *pgx.Conn
 	version int
+	crdb    bool // CockroachDB: its own EXPLAIN and index recommendations
 	cache   map[string]*event.Suggestion
 }
 
@@ -82,7 +83,12 @@ func (e *Explainer) connect(ctx context.Context) error {
 		c.Close(ctx)
 		return err
 	}
-	e.conn, e.version = c, v
+	var full string
+	if err := c.QueryRow(ctx, "SELECT version()").Scan(&full); err != nil {
+		c.Close(ctx)
+		return err
+	}
+	e.conn, e.version, e.crdb = c, v, strings.Contains(full, "CockroachDB")
 	return nil
 }
 
@@ -134,6 +140,9 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 	defer cancel()
 	if err := e.connect(ctx); err != nil {
 		return nil, fmt.Errorf("explain connection: %w", err)
+	}
+	if e.crdb {
+		return e.suggestCRDB(ctx, sql)
 	}
 	opts := "FORMAT JSON, VERBOSE"
 	prepare := false
@@ -283,13 +292,17 @@ type Scan struct {
 }
 
 type planNode struct {
-	NodeType string     `json:"Node Type"`
-	Relation string     `json:"Relation Name"`
-	Schema   string     `json:"Schema"`
-	Alias    string     `json:"Alias"`
-	Filter   string     `json:"Filter"`
-	Rows     float64    `json:"Plan Rows"`
-	Plans    []planNode `json:"Plans"`
+	NodeType string `json:"Node Type"`
+	Relation string `json:"Relation Name"`
+	Schema   string `json:"Schema"`
+	Alias    string `json:"Alias"`
+	Filter   string `json:"Filter"`
+	// YugabyteDB pushes filters down to its storage layer and reports them
+	// as "Storage Filter" (older releases: "Remote Filter")
+	StorageFilter string     `json:"Storage Filter"`
+	RemoteFilter  string     `json:"Remote Filter"`
+	Rows          float64    `json:"Plan Rows"`
+	Plans         []planNode `json:"Plans"`
 }
 
 // SeqScans extracts sequential scans with a filter from EXPLAIN (FORMAT JSON).
@@ -303,12 +316,19 @@ func SeqScans(planJSON []byte) ([]Scan, error) {
 	var out []Scan
 	var walk func(n planNode)
 	walk = func(n planNode) {
-		if n.NodeType == "Seq Scan" && n.Filter != "" && n.Relation != "" {
+		filter := n.Filter
+		if filter == "" {
+			filter = n.StorageFilter
+		}
+		if filter == "" {
+			filter = n.RemoteFilter
+		}
+		if n.NodeType == "Seq Scan" && filter != "" && n.Relation != "" {
 			schema := n.Schema
 			if schema == "" {
 				schema = "public"
 			}
-			out = append(out, Scan{Schema: schema, Relation: n.Relation, Alias: n.Alias, Filter: n.Filter, Rows: n.Rows})
+			out = append(out, Scan{Schema: schema, Relation: n.Relation, Alias: n.Alias, Filter: filter, Rows: n.Rows})
 		}
 		for _, c := range n.Plans {
 			walk(c)

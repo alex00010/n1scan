@@ -98,6 +98,44 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
 
+  compat:
+    name: compat (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [postgres-13, postgres-14, postgres-15, postgres-16, postgres-17, cockroachdb, yugabytedb]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start ${{ matrix.db }} with the demo schema
+        run: bash clients/compat-db.sh "${{ matrix.db }}" >> "$GITHUB_ENV"
+      - run: go build -o n1scan ./cmd/n1scan
+      - name: Client dependencies
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo
+        run: |
+          (cd clients/node && npm ci && npx prisma generate)
+          (cd clients/prisma7 && npm ci && npx prisma generate)
+          (cd clients/go && go build -o goclient .)
+          python -m venv clients/python/.venv
+          clients/python/.venv/bin/pip install "psycopg[binary]" sqlalchemy sqlalchemy-cockroachdb asyncpg django
+      - name: Client matrix
+        run: node clients/matrix.mjs
+        env:
+          MATRIX_OUT: MATRIX-RESULTS-CI.md
+      - name: Integration tests (PostgreSQL versions)
+        if: startsWith(matrix.db, 'postgres-')
+        run: go test -count=1 ./...
+
   other-os:
     strategy:
       fail-fast: false

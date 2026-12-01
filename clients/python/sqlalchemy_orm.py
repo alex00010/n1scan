@@ -25,7 +25,10 @@ class Post(Base):
     author: Mapped[Author] = relationship(back_populates="posts")
 
 
-url = os.environ["DATABASE_URL"].replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
+# N1SCAN_SQLA_DIALECT=cockroachdb uses the sqlalchemy-cockroachdb dialect
+# (SQLAlchemy's PostgreSQL dialect cannot parse CockroachDB's version string)
+dialect = os.environ.get("N1SCAN_SQLA_DIALECT", "postgresql")
+url = os.environ["DATABASE_URL"].replace("postgres://", dialect + "+psycopg://", 1).replace("postgresql://", dialect + "+psycopg://", 1)
 engine = create_engine(url)
 mode = sys.argv[1]
 with Session(engine) as s:
