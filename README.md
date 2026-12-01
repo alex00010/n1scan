@@ -49,6 +49,14 @@ N+1 queries are individually fast, so slow-query logs and `auto_explain` never s
 
 n1scan sits on the wire, so it works the same for Prisma, Drizzle, SQLAlchemy, Django, pgx, psycopg, raw SQL, or anything else that speaks the PostgreSQL protocol. In CI it compares each run with a baseline, so a project that already has N+1 queries can adopt it today and only fail on the ones a pull request adds.
 
+## Try it in ten seconds
+
+```sh
+npx n1scan demo        # or: uvx n1scan demo, or n1scan demo with a downloaded binary
+```
+
+A small app with an N+1 runs against a simulated PostgreSQL inside the binary (nothing to install, no network): you see the finding, the proven parent query, then the fixed version and the before/after numbers.
+
 ## Install
 
 - Download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases).
@@ -219,7 +227,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
 6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
-Overhead measured with `pgbench -S` on a Windows laptop, server and proxy on the same machine: about +30 µs per query for one client (0.035 → 0.067 ms), zero failed transactions in simple, extended and prepared modes. Most of that is the extra loopback hop; a query over a real network takes 1-5 ms.
+Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0), so n1scan belongs in development and CI, not in front of production traffic.
 
 ## Tested clients
 
