@@ -13,6 +13,10 @@
 - sqlcommenter and Rails query-log tags: findings carry `route` and `source`
   (file:line), and with a W3C `traceparent` repetitions are grouped per
   request instead of per connection.
+- Query budgets in `.n1scan.yaml` (or `--config`): `max_queries`,
+  `max_unique_queries`, `max_n1` and `max_burst`, for the whole run or per
+  route; reported in the summary and PR comment, enforced with `--ci`.
+  Unknown keys are rejected.
 - `eval/`: 20 scenarios with a known answer, run in CI with a precision and
   recall gate. Current: precision 1.00, recall 1.00.
 

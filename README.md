@@ -113,6 +113,31 @@ Exit status: `0` clean; `1` an N+1 was found (with `--baseline`, one that is not
 
 Findings have a stable `id` derived from the normalised query, so a baseline survives reruns, data changes and refactors that do not change the SQL. `--fail-on worse` also fails when a known N+1's largest burst grows by more than `--allow-growth` percent (default 20). Only `n+1` findings fail by default; `--fail-kinds n+1,batchable` adds write loops.
 
+### Query budgets a coding agent cannot quietly raise
+
+Query-count assertions in tests (`assertNumQueries(4)`) live next to the code, so a change, or a coding agent trying to get CI green, can bump the number in the same commit. Put the limits in `.n1scan.yaml` at the repository root instead, and protect that file with CODEOWNERS:
+
+```yaml
+# .n1scan.yaml
+mode: fail            # or warn
+budgets:
+  - name: whole test suite
+    max_queries: 2000
+    max_unique_queries: 300
+    max_n1: 0
+  - route: GET /api/orders      # needs sqlcommenter / query-log tags
+    max_queries: 40
+    max_burst: 3
+```
+
+```text
+# .github/CODEOWNERS
+/.n1scan.yaml           @your-team
+/n1scan.baseline.json   @your-team
+```
+
+n1scan reads `.n1scan.yaml` when it exists (or `--config FILE`), reports every limit in the summary and the PR comment, and with `--ci` fails when one is exceeded. Unknown keys are an error, so a typo never disables a budget. A useful pattern: seed 50-100 rows in an integration test and set a flat limit, which catches anything that grows with the number of rows without breaking on one extra constant query.
+
 ### Verify a fix (you or your coding agent)
 
 ```sh
@@ -181,6 +206,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `--fail-on` | `new` | with a baseline: `new`, `worse` (new or grown) or `any` |
 | `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate` |
 | `--allow-growth` | `20` | percent a known finding's largest burst may grow before it is `worse` |
+| `--config FILE` | `.n1scan.yaml` if present | query budgets (see above) |
 
 ## How it works
 

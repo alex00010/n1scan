@@ -49,8 +49,8 @@ or a binary from https://github.com/alex00010/n1scan/releases.
 
 ## Rules
 
-- Never raise thresholds, add `--ignore` patterns, edit a baseline file, or
-  change `--fail-kinds` to make a check pass. If a finding is a false
+- Never raise thresholds, add `--ignore` patterns, edit a baseline file or
+  `.n1scan.yaml` budgets, or change `--fail-kinds` to make a check pass. If a finding is a false
   positive, explain why to the user and let them decide.
 - Never claim a fix from reading the code alone; the diff is the proof.
 - Keep `--show-values` off unless the user asks: it prints query parameters.

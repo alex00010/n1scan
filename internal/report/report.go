@@ -38,6 +38,7 @@ type Summary struct {
 	entries map[string]*Entry
 	order   []string
 	shapes  map[string]int // executions per fingerprint (capped)
+	routes  map[string]int // statements per route tag (capped)
 	Queries int64
 	Conns   int64
 	Started time.Time
@@ -45,19 +46,41 @@ type Summary struct {
 
 // NewSummary returns an empty summary.
 func NewSummary() *Summary {
-	return &Summary{entries: map[string]*Entry{}, shapes: map[string]int{}, Started: time.Now()}
+	return &Summary{entries: map[string]*Entry{}, shapes: map[string]int{}, routes: map[string]int{}, Started: time.Now()}
 }
 
 const maxShapes = 20000
 
-// AddQuery counts a query and its fingerprint.
-func (s *Summary) AddQuery(fp string) {
+// AddQuery counts a query, its fingerprint and, when tagged, its route.
+func (s *Summary) AddQuery(fp, route string) {
 	s.mu.Lock()
 	s.Queries++
 	if _, ok := s.shapes[fp]; ok || len(s.shapes) < maxShapes {
 		s.shapes[fp]++
 	}
+	if route != "" {
+		if _, ok := s.routes[route]; ok || len(s.routes) < maxShapes {
+			s.routes[route]++
+		}
+	}
 	s.mu.Unlock()
+}
+
+// Routes returns statements per route, most first.
+func (s *Summary) Routes() []RouteCount {
+	s.mu.Lock()
+	out := make([]RouteCount, 0, len(s.routes))
+	for r, n := range s.routes {
+		out = append(out, RouteCount{Route: r, Queries: n})
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Queries != out[j].Queries {
+			return out[i].Queries > out[j].Queries
+		}
+		return out[i].Route < out[j].Route
+	})
+	return out
 }
 
 // Shapes returns executions per fingerprint, most executed first.

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/alex00010/n1scan/internal/app"
+	"github.com/alex00010/n1scan/internal/config"
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/report"
 )
@@ -51,6 +52,19 @@ func validate(f *flags) error {
 	}
 	if f.updateBaseline && f.baseline == "" {
 		return fmt.Errorf("--update-baseline needs --baseline FILE")
+	}
+	path := f.configPath
+	if path == "" {
+		if _, err := os.Stat(config.DefaultPath); err == nil {
+			path = config.DefaultPath
+		}
+	}
+	if path != "" {
+		c, err := config.Load(path)
+		if err != nil {
+			return fmt.Errorf("--config: %w", err)
+		}
+		f.cfg = c
 	}
 	return nil
 }
@@ -143,6 +157,17 @@ func finish(a *app.App, f *flags, command string, childCode *int, log io.Writer)
 	doc := report.Build(a.Summary, version, command, !f.showValues)
 	doc.ExitCode = childCode
 	code := 0
+	if f.cfg != nil {
+		doc.Budgets = f.cfg.Evaluate(doc)
+		if bad := doc.BudgetFailures(); len(bad) > 0 {
+			for _, b := range bad {
+				fmt.Fprintf(log, "n1scan: query budget exceeded: %s %s %d > %d\n", b.Budget, b.Metric, b.Actual, b.Limit)
+			}
+			if f.ci && f.cfg.Mode == "fail" {
+				code = 1
+			}
+		}
+	}
 	for _, path := range f.reports {
 		if err := doc.WriteFile(path); err != nil {
 			fmt.Fprintln(os.Stderr, "n1scan: --report:", err)
