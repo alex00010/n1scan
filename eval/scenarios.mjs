@@ -12,7 +12,10 @@ const require = createRequire(join(here, "..", "clients", "node", "x.js"));
 const pg = require("pg");
 
 const name = process.argv[2];
-const pooled = ["pool", "load", "load-mixed", "pool-two-levels"].includes(name);
+const pooled = ["pool", "load", "load-mixed", "traced-fanout", "traced-requests"].includes(name);
+// sqlcommenter comment for one request (W3C traceparent + route)
+const hex = (n, seed) => Array.from({ length: n }, (_, i) => ((seed * 7 + i * 13) % 16).toString(16)).join("");
+const tag = (seed, route) => ` /*route='${encodeURIComponent(route)}',traceparent='00-${hex(32, seed + 1)}-${hex(16, seed + 3)}-01'*/`;
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: pooled ? 4 : 1 });
 const q = (s, p) => pool.query(s, p);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -116,6 +119,15 @@ const scenarios = {
       await q("SET application_name = 'eval'");
       await q("SHOW server_version");
     }
+  },
+  // one traced request fans its loop out over the pool (Promise.all), ids from code
+  async "traced-fanout"() {
+    const t = tag(1, "/api/orders/:id");
+    await Promise.all(Array.from({ length: 12 }, (_, i) => q("SELECT id, title FROM posts WHERE author_id = $1" + t, [400 + i])));
+  },
+  // 30 independent traced requests, one lookup each
+  async "traced-requests"() {
+    await Promise.all(Array.from({ length: 30 }, (_, i) => q("SELECT id, title FROM posts WHERE id = $1" + tag(100 + i, "/api/posts/:id"), [7000 + i * 13])));
   },
   // keyset pagination over a big table: sequential pages, not an N+1
   async pagination() {

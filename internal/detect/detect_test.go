@@ -339,3 +339,46 @@ func TestPausedLoopContinuesByLineage(t *testing.T) {
 		t.Fatalf("paced loop: %+v", last)
 	}
 }
+
+func TestTraceGroupsOneRequestAcrossConnections(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	tags := func(trace string) map[string]string {
+		return map[string]string{"traceparent": "00-" + trace + "-b7ad6b7169203331-01", "route": "/orders"}
+	}
+	a := "0af7651916cd43dd8448eb211c80319c"
+	b := "1af7651916cd43dd8448eb211c80319c"
+	// request a's loop hops over 3 pooled connections; request b runs the
+	// same query twice at the same time on those connections
+	for i := 0; i < 6; i++ {
+		qa := q(int64(i%3+1), "SELECT * FROM items WHERE order_id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond))
+		qa.Tags = tags(a)
+		d.Observe(qa)
+		if i < 2 {
+			qb := q(int64(i%3+1), "SELECT * FROM items WHERE order_id = $1", uint64(100+i), t0.Add(time.Duration(i)*time.Millisecond))
+			qb.Tags = tags(b)
+			d.Observe(qb)
+		}
+	}
+	d.Flush()
+	if len(r.fs) != 2 || r.fs[1].Count != 6 || r.fs[1].Route != "/orders" {
+		t.Fatalf("got %+v", r.fs)
+	}
+}
+
+func TestTracedFanOutIsNotParallel(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	tp := map[string]string{"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
+	for i := 0; i < 8; i++ {
+		// one request runs 8 lookups at once over 4 connections (Promise.all)
+		c := q(int64(i%4+1), "SELECT * FROM items WHERE order_id = $1", uint64(i), t0)
+		c.Duration = 5 * time.Millisecond
+		c.Tags = tp
+		d.Observe(c)
+	}
+	d.Flush()
+	if len(r.fs) != 2 || r.fs[1].Kind != event.KindNPlusOne || r.fs[1].Count != 8 {
+		t.Fatalf("got %+v", r.fs)
+	}
+}

@@ -47,6 +47,8 @@ type Finding struct {
 	Example     string            `json:"example_sql"`
 	Parent      string            `json:"parent_sql,omitempty"`
 	Lineage     *event.Lineage    `json:"lineage,omitempty"`
+	Route       string            `json:"route,omitempty"`
+	Source      string            `json:"source,omitempty"`
 	Bursts      int               `json:"bursts"`
 	Executions  int               `json:"executions"`
 	MaxBurst    int               `json:"max_burst"`
@@ -92,6 +94,8 @@ func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
 			Example:     e.Example,
 			Parent:      e.Parent,
 			Lineage:     e.Lineage,
+			Route:       e.Route,
+			Source:      e.Source,
 			Bursts:      e.Bursts,
 			Executions:  e.Executions,
 			MaxBurst:    e.MaxBurst,
@@ -363,6 +367,9 @@ func mdDetails(w io.Writer, fs []*Finding) {
 	fmt.Fprint(w, "\n<details><summary>Details</summary>\n\n")
 	for i, f := range fs {
 		fmt.Fprintf(w, "**%d. %s** `%s`, %s, largest burst %d\n\n```sql\n%s\n```\n", i+1, mdKind(f.Kind), f.ID, plural(f.Executions, "execution", "executions"), f.MaxBurst, Short(f.Example, 1000))
+		if wh := Where(f.Route, f.Source); wh != "" {
+			fmt.Fprintf(w, "In `%s`\n\n", strings.ReplaceAll(wh, "`", "'"))
+		}
 		if f.Parent != "" {
 			fmt.Fprintf(w, "Runs after:\n\n```sql\n%s\n```\n", Short(f.Parent, 1000))
 			if f.Lineage != nil {

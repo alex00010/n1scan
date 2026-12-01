@@ -10,7 +10,10 @@
 - Kinds `parallel` (independent overlapping requests with no parent) and
   `pagination` (each value from the previous page), not N+1s; shown with
   `--all`.
-- `eval/`: 18 scenarios with a known answer, run in CI with a precision and
+- sqlcommenter and Rails query-log tags: findings carry `route` and `source`
+  (file:line), and with a W3C `traceparent` repetitions are grouped per
+  request instead of per connection.
+- `eval/`: 20 scenarios with a known answer, run in CI with a precision and
   recall gate. Current: precision 1.00, recall 1.00.
 
 ### Fixed

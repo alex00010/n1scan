@@ -47,6 +47,8 @@ const cases = [
   { name: "tests-rollback", why: "lookups in separate tests that roll back", n1: [] },
   { name: "noise", why: "health checks and SET/SHOW", n1: [] },
   { name: "pagination", why: "keyset pagination, 8 pages", n1: [] },
+  { name: "traced-fanout", why: "one traced request fans its loop out over a pool", n1: [{ re: /from posts where author_id = \?$/, route: "/api/orders/:id" }] },
+  { name: "traced-requests", why: "30 independent traced requests, one lookup each", n1: [] },
 ];
 
 const tmp = mkdtempSync(join(tmpdir(), "n1eval-"));
@@ -71,6 +73,7 @@ for (const c of cases) {
     const hit = found.find((f, i) => !used.has(i) && e.re.test(f.fingerprint) && used.add(i));
     if (hit) {
       tp++;
+      if (e.route && hit.route !== e.route) notes.push(`route ${JSON.stringify(hit.route)} instead of ${e.route}`);
       if (e.proof) {
         proofWanted++;
         if (hit.lineage) proofGot++;

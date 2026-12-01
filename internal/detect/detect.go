@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/fingerprint"
 	"github.com/alex00010/n1scan/internal/lineage"
 )
 
@@ -36,8 +37,9 @@ type Config struct {
 }
 
 type key struct {
-	conn int64
-	fp   string
+	conn  int64
+	fp    string
+	trace string // W3C trace id: one request, whatever connections it used
 }
 
 type burst struct {
@@ -154,7 +156,10 @@ func (d *Detector) Observe(q event.Query) {
 		return
 	}
 	k := key{fp: q.Fingerprint}
-	if d.cfg.Scope != ScopeGlobal {
+	if t := fingerprint.TraceID(q.Tags); t != "" {
+		// sqlcommenter traceparent: group by request instead of connection
+		k.trace = t
+	} else if d.cfg.Scope != ScopeGlobal {
 		k.conn = q.ConnID
 	}
 	end := q.Start.Add(q.Duration)
@@ -178,11 +183,15 @@ func (d *Detector) Observe(q event.Query) {
 			RawSQL:      q.RawSQL,
 			FirstParams: q.Params,
 			First:       q.Start,
+			Route:       fingerprint.Route(q.Tags),
+			Source:      fingerprint.Source(q.Tags),
 		}
 		b.before = append([]recentQ(nil), d.recent[q.ConnID]...)
 		d.bursts[k] = b
 	}
-	if d.overlaps(q, end) {
+	// overlap inside one traced request is the request fanning out (still an
+	// N+1); only overlap between untraced executions means independent traffic
+	if d.overlaps(q, end) && k.trace == "" {
 		b.concurrent = true
 	}
 	if b.prevSample != nil && b.prevSample.HasAny(q.ParamHashes) {
