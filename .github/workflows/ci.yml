@@ -117,7 +117,6 @@ jobs:
         with:
           binary: ${{ runner.os == 'Windows' && './n1scan.exe' || './n1scan' }}
           command: echo hello
-          args: --threshold 5
           comment: "false"
       - name: Check the action ran and exited 2
         shell: bash
