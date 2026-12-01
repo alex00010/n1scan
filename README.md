@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
 
-**Find N+1 queries by watching your app's PostgreSQL traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. Slow queries too, with the index that would fix them. One binary, no code changes, any language or ORM.**
+**Find N+1 queries by watching your app's PostgreSQL, CockroachDB or YugabyteDB traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. Slow queries too, with the index that would fix them. One binary, no code changes, any language or ORM.**
 
 n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. It also lists the queries that took 100 ms or more, with the same index suggestion. Query values never appear in its output unless you ask for them.
 
@@ -121,7 +121,7 @@ n1scan run --ci --baseline n1scan.baseline.json --update-baseline -- npm test
 n1scan run --ci --baseline n1scan.baseline.json --report n1scan.md -- npm test
 ```
 
-Exit status: `0` clean; `1` an N+1 was found (with `--baseline`, one that is not in the baseline); `2` bad usage, or with `--ci` the command never connected through n1scan, so nothing was measured. If the command itself fails, its own exit status is returned unchanged.
+Exit status: `0` clean; `1` a finding of a failing kind (by default an N+1; with `--baseline`, one that is not in the baseline) or an exceeded budget; `2` bad usage, or with `--ci` the command never connected through n1scan, so nothing was measured. If the command itself fails, its own exit status is returned unchanged.
 
 Findings have a stable `id` derived from the normalised query, so a baseline survives reruns, data changes and refactors that do not change the SQL. `--fail-on worse` also fails when a known N+1's largest burst grows by more than `--allow-growth` percent (default 20). Only `n+1` findings fail by default; `--fail-kinds n+1,batchable` adds write loops.
 
@@ -210,7 +210,7 @@ n1scan --dsn postgres://me:secret@localhost:5432/app
 # then point the app at 127.0.0.1:5433 with sslmode=disable
 ```
 
-The live screen shows findings (worst first), the selected finding's index suggestion, and a stream of recent queries with latency bars. `q` quits, `p` pauses, `c` clears. Without a terminal (or with `--log`) it prints plain lines instead.
+The live screen shows findings (worst first, slow queries as `SLOW` rows), the selected finding's index suggestion, and a stream of recent queries with latency bars. `q` quits, `p` pauses, `c` clears. Without a terminal (or with `--log`) it prints plain lines instead.
 
 ### What it reports
 
@@ -274,7 +274,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = -42` get the same fingerprint. The format is versioned (`fingerprint_version` in reports) and frozen: a change that alters fingerprints bumps the version, and `diff` refuses to compare across versions instead of reporting everything as new.
 4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too; it also survives pauses of up to 10 s while each new value keeps coming from the same parent column, so loops that do work between queries are caught. A `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one.
 5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. Without lineage, `after:` falls back to the statement that ran on the connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), and no "parent proven" line is printed.
-6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE)` (parameterised queries: `GENERIC_PLAN` on PostgreSQL 16+, `PREPARE` with a forced generic plan on 12-15; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter, or a `lower(col)`/`upper(col)` filter, on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
+6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE)` (parameterised queries: `GENERIC_PLAN` on PostgreSQL 16+, `PREPARE` with a forced generic plan on 12-15; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter, or a `lower(col)`/`upper(col)` filter, on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion. When the table's row estimate is under `--min-rows` (never analyzed, or analyzed while empty), n1scan counts up to that many rows instead of trusting it. On CockroachDB, which has its own `EXPLAIN`, the suggestion is the optimizer's own index recommendation, with parameters filled by typed sample values; on YugabyteDB, the pushed-down `Storage Filter` counts as the scan's filter.
 
 Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0). A profile shows why: a build that forwards bytes with no analysis at all costs the same, more than half the CPU goes to socket writes, and n1scan's own analysis is about 5%. The proxy belongs in development and CI, not in front of production traffic; for production, [read the logs](#in-staging-or-production-read-the-server-logs) instead.
 
@@ -320,7 +320,7 @@ sql-tap is the closest tool: also a wire proxy you point your app at, with no co
 | Databases | PostgreSQL 13-18, CockroachDB, YugabyteDB, each tested with 13 clients in CI | PostgreSQL, MySQL, TiDB |
 | Live view | terminal | terminal and web |
 | N+1 loops | yes, with the parent query proven from its rows | yes |
-| [Benchmark](bench/vs-sql-tap/README.md): 9 query patterns | 9 right | 5 right: counts identical repeated queries and independent parallel lookups as N+1, misses a loop that pauses between items and write loops |
+| [Benchmark](bench/vs-sql-tap/README.md): 9 query patterns | 9 right (rerun with v0.8.0) | 5 right: counts identical repeated queries and independent parallel lookups as N+1, misses a loop that pauses between items and write loops |
 | Slow queries | yes, with an index suggestion | yes |
 | Index suggestion | `CREATE INDEX` from a read-only `EXPLAIN` | you run `EXPLAIN` / `EXPLAIN ANALYZE` from the screen |
 | Fix in the ORM's terms | Prisma, Django, SQLAlchemy, Drizzle | no |
@@ -339,8 +339,8 @@ sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns wer
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
 - Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.
-- Parameterised queries are explained with `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+, and with `PREPARE` plus a forced generic plan on PostgreSQL 12-15.
-- Loops spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
+- Parameterised queries are explained with `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+, and with `PREPARE` plus a forced generic plan on PostgreSQL 12-15 (13-15 tested in CI).
+- A loop spread over pooled connections is one finding when its parent's rows prove the link (lineage); without that proof, executions are grouped per connection by default, so use `--scope global` if your app's loop hops between connections.
 - Without lineage (the parent's rows never crossed the wire, for example ids from a cache), detection falls back to timing and repetition: a loop that pauses longer than `--gap` is then missed, and a loop spread over a pool in parallel is reported as `parallel`.
 - Lineage compares values, not meaning: a loop over small consecutive integers can match an unrelated result that holds the same integers.
 - Redaction hides string, number and dollar-quoted literals, bound parameters and quoted parts of server errors. Identifiers and comments (such as sqlcommenter tags) are kept.

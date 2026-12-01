@@ -6,7 +6,7 @@ with node-postgres as the client. The scenarios are in [`scen.mjs`](scen.mjs).
 I wrote them myself, so they may favour the cases n1scan was built for; the
 script is here so anyone can add a case or rerun it.
 
-- n1scan: v0.2.0 and the v0.3 detector with lineage (rerun 1 Dec 2026), default flags.
+- n1scan: v0.2.0 and the v0.3 detector with lineage, default flags; rerun with v0.8.0 on 1 Dec 2026 with the same answers in all nine.
 - [sql-tap](https://github.com/proto-tap/sql-tap): commit `d26d3f1` (23 Nov 2026, v0.5.0, still its latest commit on 1 Dec),
   built from source (run on 29 Nov 2026). Its `sql-tap` client needed a small
   patch to build on Windows (`Setpgid`/`Kill` in `run.go`); `sql-tapd` built

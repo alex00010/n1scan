@@ -62,6 +62,8 @@ node clients/matrix.mjs
 
 Add a client by writing a script that takes `n1` or `ok`, reads `DATABASE_URL`, and prints `RESULT <authors> <posts>`, then add one line to `clients/matrix.mjs`.
 
+The same matrix runs in CI on PostgreSQL 13-17, CockroachDB and YugabyteDB. With Docker, `clients/compat-db.sh postgres-13` (or `cockroachdb`, `yugabytedb`) starts one of them with the demo schema and prints the variables to export; `MATRIX_OUT=MATRIX-RESULTS-COCKROACHDB.md` keeps the results in their own file.
+
 The detection-quality gate runs every scenario in `eval/scenarios.mjs` through n1scan and checks the answer (needs the same database; CI fails below precision 0.95 or recall 0.90):
 
 ```sh
