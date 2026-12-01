@@ -20,6 +20,11 @@
 - `n1scan mcp` keeps all reports of a server process in one directory.
 
 ### Added
+- ORM-aware fixes: each N+1 (and batchable write) comes with a fix; when the
+  SQL shows Prisma, Django, SQLAlchemy or Drizzle, the fix uses that ORM's
+  API (checked against real SQL from the client matrix), otherwise the
+  batched SQL form. One YAML pack per ORM in `internal/hints/rules`. Shown in
+  the summary, JSON (`fix`), Markdown reports and the MCP tools.
 - Plugin icon and version, marketplace description and declared network
   hosts: `claude plugin validate` passes with no warnings.
 - A workflow runs n1scan's own Action on every pull request against the Go

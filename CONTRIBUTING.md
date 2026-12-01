@@ -70,6 +70,24 @@ N1SCAN_TEST_DSN=postgres://postgres:postgres@127.0.0.1:55432/n1demo?sslmode=disa
 
 A false positive or a missed N+1 you hit in a real app is the most useful contribution there is: add it to `eval/scenarios.mjs` with its expected answer in `eval/run.mjs`, even if the detector does not pass it yet.
 
+## Add your ORM
+
+n1scan names the ORM behind an N+1 and phrases the fix in its API when one of the packs in `internal/hints/rules/` recognises the SQL. A pack is one YAML file:
+
+```yaml
+id: rails
+name: Rails (Active Record)
+maintainer: your-github-name
+docs: https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations
+detect:                       # regexps on the repeated query's SQL
+  - 'SELECT "\w+"\.\* FROM "\w+" WHERE'
+fix: >-
+  preload the association on the {{.Parent}} query: .includes(:{{.Child}})
+verified: clients/ruby/rails.rb   # where the SQL in your test came from
+```
+
+`{{.Child}}`, `{{.Parent}}` and `{{.FK}}` are the child table, the parent table and the filtered column, read from the SQL. Then add a case with the **real SQL your ORM sends** (run your app through `n1scan run --json --show-values` to see it) to `TestRecognisesRealORMOutput` in `internal/hints/hints_test.go`, and make sure the packs that exist do not match it. A client-matrix entry for the ORM (see above) is the best place for that SQL to come from. Your GitHub name stays in the `maintainer` field.
+
 ## Commit style
 
 Imperative subject line, under 72 characters, body explaining why. Run `gofmt` and `go vet` before pushing.

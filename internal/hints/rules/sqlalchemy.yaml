@@ -1,0 +1,12 @@
+id: sqlalchemy
+name: SQLAlchemy
+maintainer: alex00010
+docs: https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html
+# SQLAlchemy 2 writes typed placeholders on the left: $1::INTEGER = posts.author_id
+detect:
+  - '\$\d+::[A-Z]+ = \w+\.\w+'
+fix: >-
+  eager-load the relationship on the {{.Parent}} query:
+  .options(selectinload(<Parent>.{{.Child}})) (or joinedload for a many-to-one;
+  joined collections need .unique())
+verified: clients/python/sqlalchemy_orm.py

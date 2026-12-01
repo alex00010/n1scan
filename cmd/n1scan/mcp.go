@@ -240,6 +240,9 @@ func toolScan(exe, command, cwd, envVar string, timeout int) (string, bool) {
 		if w := report.Where(f.Route, f.Source); w != "" {
 			fmt.Fprintf(&b, "   in %s\n", w)
 		}
+		if f.Fix != nil {
+			fmt.Fprintf(&b, "   %s: %s\n", report.FixLabel(f.Fix), f.Fix.Fix)
+		}
 		if f.Suggestion != nil && f.Suggestion.DDL != "" {
 			fmt.Fprintf(&b, "   index (proposal, do not apply without asking): %s\n", f.Suggestion.DDL)
 		}

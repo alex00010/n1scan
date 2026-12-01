@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/hints"
 )
 
 // Entry aggregates every burst of one fingerprint.
@@ -23,6 +24,7 @@ type Entry struct {
 	Lineage     *event.Lineage    `json:"lineage,omitempty"`
 	Route       string            `json:"route,omitempty"`
 	Source      string            `json:"source,omitempty"`
+	Fix         *hints.Hint       `json:"fix,omitempty"`
 	Params      []string          `json:"example_params,omitempty"`
 	Distinct    int               `json:"distinct_values"`
 	Bursts      int               `json:"bursts"`
@@ -119,6 +121,7 @@ func (s *Summary) AddFinding(f event.Finding) {
 	if f.Lineage != nil && (e.Lineage == nil || f.Lineage.Matched > e.Lineage.Matched) {
 		e.Lineage, e.Parent = f.Lineage, f.ParentSQL
 	}
+	e.Fix = fixFor(e)
 	if f.Distinct > e.Distinct {
 		e.Distinct = f.Distinct
 	}
@@ -296,11 +299,36 @@ func (t *Text) Summary(s *Summary) {
 		if w := Where(e.Route, e.Source); w != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "in"), w)
 		}
+		if e.Fix != nil {
+			fmt.Fprintf(t.w, "     %s %s\n", t.c("1;36", FixLabel(e.Fix)+":"), e.Fix.Fix)
+		}
 		if e.Suggestion != nil && e.Suggestion.DDL != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("1;32", "index:"), e.Suggestion.DDL)
 		}
 	}
 	fmt.Fprintln(t.w)
+}
+
+// fixFor picks the fix for an aggregated finding.
+func fixFor(e *Entry) *hints.Hint {
+	var h hints.Hint
+	switch e.Kind {
+	case event.KindNPlusOne:
+		h = hints.For(e.Example, e.Parent)
+	case event.KindBatchable:
+		h = hints.Batch(e.Example)
+	default:
+		return nil
+	}
+	return &h
+}
+
+// FixLabel is "fix" or "fix (looks like Prisma)".
+func FixLabel(h *hints.Hint) string {
+	if h.ORM == "" {
+		return "fix"
+	}
+	return "fix (looks like " + h.ORM + ")"
 }
 
 // Where joins a route and a source location for display.

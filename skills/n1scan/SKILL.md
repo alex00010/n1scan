@@ -31,9 +31,11 @@ return the report paths and the verdict.
    `n1scan run --report /tmp/n1-before.json -- <command>`
    If it says "no queries went through the proxy", the command did not use
    the rewritten variable: fix that first; nothing was measured.
-3. Read the report: each finding has the repeated query, the query that ran
-   just before the loop (`after:` / `parent_sql`, usually the list being
-   iterated) and, when `--dsn` access allows EXPLAIN, a suggested index.
+3. Read the report: each finding has the repeated query, the parent query
+   whose rows the loop iterates over (`after:` / `parent_sql`; "parent
+   proven" when the values match), a `fix` line (in the ORM's API when it
+   recognises Prisma, Django, SQLAlchemy or Drizzle) and, when EXPLAIN
+   is possible, a suggested index.
 4. Fix the loop in the ORM, not with raw SQL, when possible:
    - Prisma: `include: { relation: true }` or a second query with `where: { id: { in: ids } }`
    - Django: `select_related` (FK, one-to-one) / `prefetch_related` (many)

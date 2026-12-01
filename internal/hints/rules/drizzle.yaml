@@ -1,0 +1,11 @@
+id: drizzle
+name: Drizzle
+maintainer: alex00010
+docs: https://orm.drizzle.team/docs/rqb
+# Drizzle writes lower-case keywords with quoted identifiers: select "id" from "posts"
+detect:
+  - '^select "\w+"(, "\w+")* from "\w+"'
+fix: >-
+  fetch the relation with the parent: db.query.{{.Parent}}.findMany({ with: { {{.Child}}: true } }),
+  or one query with inArray({{.Child}}.{{.FK}}, ids)
+verified: clients/node/drizzle.mjs

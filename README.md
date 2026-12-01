@@ -205,6 +205,16 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `parallel` | the same lookup from independent requests overlapping on several connections, with no parent query its values came from (only with `--all`) | no |
 | `pagination` | each execution's value came from the previous execution's rows, as in keyset pagination (only with `--all`) | no |
 
+### The fix, in your ORM's words
+
+Each N+1 in the summary, the JSON report, the PR comment and the MCP tools comes with a fix. When the SQL shows which ORM wrote it, the fix uses that ORM's API:
+
+```text
+fix (looks like Prisma): load the relation with the parent query, e.g. findMany({ include: { posts: true } }) (use your relation's name), or run one findMany({ where: { author_id: { in: ids } } }) with the ids from the authors query
+```
+
+Recognised today, each checked against real SQL from the [client matrix](clients/MATRIX-RESULTS.md): Prisma, Django, SQLAlchemy and Drizzle. Other code gets the batched SQL form (`WHERE author_id = ANY($1)`). Names are taken from the SQL, so the relation name may differ in your schema. Each ORM is one YAML file in [`internal/hints/rules`](internal/hints/rules); adding yours is a small pull request (see [CONTRIBUTING.md](CONTRIBUTING.md#add-your-orm)).
+
 ### Detection quality
 
 [`eval/`](eval/RESULTS.md) holds 20 query patterns with a known answer (classic loops, nested and pooled loops, paced and slow loops, batched fixes, independent parallel requests, pagination, test transactions, health checks, traced requests) and runs them through n1scan against PostgreSQL in CI. Current result: precision 1.00, recall 1.00, parent proven in 7 of 7 loops that have one. The scenarios were written by the project, so treat this as a regression gate rather than an independent benchmark; a false positive or a miss you hit is welcome as a new scenario.
