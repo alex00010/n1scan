@@ -168,7 +168,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rows[f.Fingerprint] = r
 			m.order = append(m.order, f.Fingerprint)
 		}
-		if r.kind != event.KindNPlusOne {
+		if r.kind == "" || (r.kind != event.KindNPlusOne && f.Kind != event.KindDuplicate) {
 			r.kind = f.Kind
 		}
 		r.lastParams = f.LastParams
@@ -286,8 +286,11 @@ func (m *Model) View() string {
 		}
 		r := m.rows[fp]
 		label := red.Render("N+1 ")
-		if r.kind == event.KindDuplicate {
+		switch r.kind {
+		case event.KindDuplicate:
 			label = yellow.Render("DUP ")
+		case event.KindBatchable:
+			label = yellow.Render("BATCH")
 		}
 		live := ""
 		if r.live > 0 {

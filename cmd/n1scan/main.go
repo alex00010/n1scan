@@ -32,6 +32,7 @@ Usage:
   n1scan [flags]                 run the proxy (live screen in a terminal)
   n1scan run [flags] -- CMD...   run CMD with $DATABASE_URL pointed at the proxy,
                                  print a report when it exits
+  n1scan diff [flags] BASE HEAD  compare two reports written with --report
   n1scan version
 
 Point your app at the proxy (default 127.0.0.1:5433) with sslmode=disable.
@@ -41,6 +42,15 @@ Examples:
   n1scan --dsn postgres://me:pw@localhost:5432/app
   n1scan run --ci -- npm test
   n1scan run --env DB_URL -- go test ./...
+  n1scan run --ci --baseline n1scan.baseline.json -- pytest
+  n1scan run --report before.json -- npm test     (then fix the code)
+  n1scan run --report after.json -- npm test
+  n1scan diff before.json after.json
+
+Values are hidden in every output unless you pass --show-values.
+Exit status: 0 clean; 1 findings with --ci (or new ones against --baseline);
+2 bad usage, or nothing measured with --ci. With run, a failing CMD's status
+is returned as is.
 
 Flags:
 `
@@ -57,7 +67,10 @@ type flags struct {
 	minRows                                           float64
 	duplicates, noExplain, jsonOut, jsonQueries       bool
 	logMode, ci, allowRemote, noColor                 bool
-	ignore                                            stringList
+	showValues, updateBaseline                        bool
+	ignore, reports                                   stringList
+	baseline, failOn, failKinds                       string
+	allowGrowth                                       float64
 }
 
 func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
@@ -76,9 +89,14 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.BoolVar(&f.jsonOut, "json", false, "write findings as JSON lines to stdout")
 	fs.BoolVar(&f.jsonQueries, "json-queries", false, "with --json, also write every query")
 	fs.BoolVar(&f.logMode, "log", false, "plain log output instead of the live screen")
-	fs.BoolVar(&f.ci, "ci", false, "exit with status 1 if any N+1 pattern was found")
+	fs.BoolVar(&f.ci, "ci", false, "exit with status 1 if an N+1 was found (with --baseline: a new one)")
 	fs.BoolVar(&f.allowRemote, "allow-remote", false, "allow listening on a non-loopback address (exposes query text)")
 	fs.BoolVar(&f.noColor, "no-color", false, "disable colours")
+	fs.BoolVar(&f.showValues, "show-values", false, "print literal values and query parameters (hidden by default)")
+	fs.Var(&f.reports, "report", "write a report to FILE when done: .md for Markdown, otherwise JSON (repeatable)")
+	fs.StringVar(&f.baseline, "baseline", "", "compare with this report; with --ci only findings missing from it fail")
+	fs.BoolVar(&f.updateBaseline, "update-baseline", false, "write the --baseline file from this run instead of comparing")
+	addGateFlags(fs, &f.failOn, &f.failKinds, &f.allowGrowth)
 	if run {
 		fs.StringVar(&f.envVar, "env", "DATABASE_URL", "environment variable holding the connection string to rewrite")
 	}
@@ -101,6 +119,18 @@ func realMain(args []string) int {
 			return 0
 		case "run":
 			return runCmd(args[1:])
+		case "diff":
+			return diffCmd(args[1:])
+		case "help", "--help", "-help", "-h":
+			var f flags
+			fs := newFlagSet("n1scan", &f, false)
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return 0
+		}
+		if !strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(os.Stderr, "n1scan: unknown command %q (commands: run, diff, version, help)\n", args[0])
+			return 2
 		}
 	}
 	return proxyCmd(args)
@@ -126,6 +156,9 @@ func baseOptions(f *flags) (app.Options, error) {
 	if f.scope != "conn" && f.scope != "global" {
 		return app.Options{}, fmt.Errorf("--scope must be conn or global")
 	}
+	if err := validate(f); err != nil {
+		return app.Options{}, err
+	}
 	return app.Options{
 		Listen:      f.listen,
 		AllowRemote: f.allowRemote,
@@ -135,6 +168,7 @@ func baseOptions(f *flags) (app.Options, error) {
 		Duplicates:  f.duplicates,
 		Ignore:      ign,
 		MinRows:     f.minRows,
+		Redact:      !f.showValues,
 	}, nil
 }
 
@@ -245,10 +279,7 @@ func proxyCmd(args []string) int {
 	}
 	a.Stop()
 	p.Summary(a.Summary)
-	if f.ci && a.Summary.NPlusOneCount() > 0 {
-		return 1
-	}
-	return 0
+	return finish(a, &f, "", nil, os.Stderr)
 }
 
 func onOff(b bool) string {
@@ -276,10 +307,7 @@ func runTUI(opts app.Options, f *flags) int {
 	if s := logBuf.String(); s != "" {
 		fmt.Fprint(os.Stderr, s)
 	}
-	if f.ci && a.Summary.NPlusOneCount() > 0 {
-		return 1
-	}
-	return 0
+	return finish(a, f, "", nil, os.Stderr)
 }
 
 // lineBuf collects log lines from proxy goroutines while the live screen owns
@@ -399,11 +427,12 @@ func runCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "n1scan run:", runErr)
 		code = 127
 	}
-	if code == 0 && f.ci && a.Summary.NPlusOneCount() > 0 {
-		fmt.Fprintln(os.Stderr, "n1scan: failing because N+1 queries were found (--ci)")
-		code = 1
+	gate := finish(a, &f, strings.Join(cmdArgs, " "), &code, os.Stderr)
+	if code != 0 {
+		fmt.Fprintf(os.Stderr, "n1scan: the command exited with status %d\n", code)
+		return code
 	}
-	return code
+	return gate
 }
 
 var _ io.Writer = (*lineBuf)(nil)

@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
@@ -60,6 +61,7 @@ type tracker struct {
 	mu       sync.Mutex
 	queue    []item
 	lastDone time.Time
+	busy     atomic.Bool // queue not empty; read without t.mu
 }
 
 func newTracker(conn int64, params map[string]string, emit func(event.Query)) *tracker {
@@ -77,6 +79,7 @@ func newTracker(conn int64, params map[string]string, emit func(event.Query)) *t
 func (t *tracker) push(it item) {
 	t.mu.Lock()
 	t.queue = append(t.queue, it)
+	t.busy.Store(true)
 	t.mu.Unlock()
 }
 
@@ -145,6 +148,14 @@ func (t *tracker) client(f pgwire.Frame) {
 
 // server handles a backend message.
 func (t *tracker) server(f pgwire.Frame) {
+	switch f.Type {
+	case 'C', 'I', 's', 'E', 'Z':
+		defer func() {
+			t.mu.Lock()
+			t.busy.Store(len(t.queue) > 0)
+			t.mu.Unlock()
+		}()
+	}
 	switch f.Type {
 	case 'C', 'I', 's': // CommandComplete, EmptyQueryResponse, PortalSuspended
 		tag := ""

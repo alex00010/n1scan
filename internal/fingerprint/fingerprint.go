@@ -5,9 +5,14 @@
 package fingerprint
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
+
+// Version identifies the fingerprint format. Baselines and reports record it;
+// any change that alters fingerprints of existing statements must bump it.
+const Version = 1
 
 // Result of fingerprinting a statement.
 type Result struct {
@@ -18,6 +23,10 @@ type Result struct {
 type tok struct {
 	s   string
 	lit bool // literal or placeholder, rendered as ?
+	// for literals that carry a value (not $n placeholders): the byte span in
+	// the input, used by Redact
+	secret     bool
+	start, end int
 }
 
 // Of fingerprints sql.
@@ -25,6 +34,38 @@ func Of(sql string) Result {
 	toks, vals := lex(sql)
 	toks = collapse(toks)
 	return Result{Fingerprint: render(toks), Values: vals}
+}
+
+// Redact returns sql with every literal value (strings, numbers, dollar-quoted
+// bodies, bit/hex strings) replaced by "?". Placeholders ($1), identifiers,
+// keywords, comments and whitespace are kept, so the text still reads like
+// the original statement. An unterminated quote hides the rest of the text.
+func Redact(sql string) string {
+	toks, _ := lex(sql)
+	var b strings.Builder
+	last := 0
+	for _, t := range toks {
+		if !t.secret || t.end <= t.start || t.start < last {
+			continue
+		}
+		b.WriteString(sql[last:t.start])
+		b.WriteByte('?')
+		last = t.end
+	}
+	if last == 0 {
+		return sql
+	}
+	b.WriteString(sql[last:])
+	return b.String()
+}
+
+var quotedInMessage = regexp.MustCompile(`"[^"]*"|'[^']*'|\([^()]*\)=\([^()]*\)`)
+
+// RedactMessage hides quoted parts of a server error message, where
+// PostgreSQL echoes input values (invalid input syntax for type integer:
+// "abc"; Key (email)=(a@b.c) already exists).
+func RedactMessage(msg string) string {
+	return quotedInMessage.ReplaceAllString(msg, `"?"`)
 }
 
 // Fingerprint is a shortcut for Of(sql).Fingerprint.
@@ -73,22 +114,22 @@ func lex(s string) ([]tok, []string) {
 		case c == '\'':
 			v, j := quoted(s, i, false)
 			vals = append(vals, v)
-			toks = append(toks, tok{lit: true})
+			toks = append(toks, tok{lit: true, secret: true, start: i, end: j})
 			i = j
 		case (c == 'e' || c == 'E') && i+1 < n && s[i+1] == '\'':
 			v, j := quoted(s, i+1, true)
 			vals = append(vals, v)
-			toks = append(toks, tok{lit: true})
+			toks = append(toks, tok{lit: true, secret: true, start: i, end: j})
 			i = j
 		case (c == 'b' || c == 'B' || c == 'x' || c == 'X' || c == 'n' || c == 'N') && i+1 < n && s[i+1] == '\'':
 			v, j := quoted(s, i+1, false)
 			vals = append(vals, v)
-			toks = append(toks, tok{lit: true})
+			toks = append(toks, tok{lit: true, secret: true, start: i, end: j})
 			i = j
 		case (c == 'u' || c == 'U') && i+2 < n && s[i+1] == '&' && s[i+2] == '\'':
 			v, j := quoted(s, i+2, false)
 			vals = append(vals, v)
-			toks = append(toks, tok{lit: true})
+			toks = append(toks, tok{lit: true, secret: true, start: i, end: j})
 			i = j
 		case c == '"':
 			j := i + 1
@@ -110,6 +151,7 @@ func lex(s string) ([]tok, []string) {
 			for j < n && isDigit(s[j]) {
 				j++
 			}
+			toks = foldMinus(toks)
 			toks = append(toks, tok{lit: true})
 			i = j
 		case c == '$':
@@ -123,10 +165,15 @@ func lex(s string) ([]tok, []string) {
 				end := strings.Index(s[j+1:], tag)
 				if end >= 0 {
 					vals = append(vals, s[j+1:j+1+end])
-					toks = append(toks, tok{lit: true})
+					toks = append(toks, tok{lit: true, secret: true, start: i, end: j + 1 + end + len(tag)})
 					i = j + 1 + end + len(tag)
 					continue
 				}
+				// unterminated dollar quote: the rest is the string body
+				vals = append(vals, s[j+1:])
+				toks = append(toks, tok{lit: true, secret: true, start: i, end: n})
+				i = n
+				continue
 			}
 			toks = append(toks, tok{s: "$"})
 			i++
@@ -147,15 +194,26 @@ func lex(s string) ([]tok, []string) {
 					}
 				}
 			}
-			vals = append(vals, s[i:j])
-			toks = append(toks, tok{lit: true})
+			v := s[i:j]
+			if len(toks) > 0 && toks[len(toks)-1].s == "-" && unaryContext(toks[:len(toks)-1]) {
+				v = "-" + v
+			}
+			toks = foldMinus(toks)
+			vals = append(vals, v)
+			toks = append(toks, tok{lit: true, secret: true, start: i, end: j})
 			i = j
 		case isIdentStart(c):
 			j := i
 			for j < n && isIdentChar(s[j]) {
 				j++
 			}
-			toks = append(toks, tok{s: strings.ToLower(s[i:j])})
+			w := strings.ToLower(s[i:j])
+			if (w == "true" || w == "false") && len(toks) > 0 && boolContext[toks[len(toks)-1].s] && !toks[len(toks)-1].lit {
+				vals = append(vals, w)
+				toks = append(toks, tok{lit: true})
+			} else {
+				toks = append(toks, tok{s: w})
+			}
 			i = j
 		case c == ':' && i+1 < n && s[i+1] == ':':
 			toks = append(toks, tok{s: "::"})
@@ -185,6 +243,41 @@ func lex(s string) ([]tok, []string) {
 	}
 	return toks, vals
 }
+
+// unaryContext reports whether a "-" following toks is a sign, not a
+// subtraction: after an operator, an opening bracket, a comma or a keyword
+// that cannot end an operand.
+func unaryContext(toks []tok) bool {
+	if len(toks) == 0 {
+		return true
+	}
+	p := toks[len(toks)-1]
+	if p.lit {
+		return false
+	}
+	switch p.s {
+	case "(", "[", ",", "select", "where", "and", "or", "not", "then", "else", "when",
+		"values", "in", "by", "limit", "offset", "between", "return", "is", "set":
+		return true
+	case ")", "]":
+		return false
+	}
+	return strings.IndexByte("+-*/<>=~!@#%^&|`?", p.s[0]) >= 0
+}
+
+// foldMinus removes a sign token in front of a number or placeholder so that
+// "x = -1" and "x = 5" share a shape. The sign itself is kept in the value by
+// the caller for numbers.
+func foldMinus(toks []tok) []tok {
+	n := len(toks)
+	if n == 0 || toks[n-1].s != "-" || toks[n-1].lit || !unaryContext(toks[:n-1]) {
+		return toks
+	}
+	return toks[:n-1]
+}
+
+// boolContext lists the tokens after which true/false are values.
+var boolContext = map[string]bool{"=": true, "<>": true, "!=": true, ",": true, "(": true}
 
 // quoted reads a '...' string starting at the opening quote. backslash enables
 // E” escape handling.
@@ -274,7 +367,7 @@ func render(toks []tok) string {
 		if i > 0 {
 			noSpace := s == "," || s == ")" || s == "]" || s == "." || s == "::" ||
 				prev == "(" || prev == "[" || prev == "." || prev == "::" ||
-				(s == "(" && isWordish(prev)) || (s == "[" && isWordish(prev))
+				(s == "(" && isWordish(prev) && !keywordBeforeParen[prev]) || (s == "[" && isWordish(prev))
 			if !noSpace {
 				b.WriteByte(' ')
 			}
@@ -283,6 +376,16 @@ func render(toks []tok) string {
 		prev = s
 	}
 	return b.String()
+}
+
+// keywordBeforeParen lists keywords that keep a space before "(" so that
+// "from (select" does not render like a function call "from(select".
+var keywordBeforeParen = map[string]bool{
+	"from": true, "in": true, "values": true, "join": true, "on": true, "and": true,
+	"or": true, "not": true, "exists": true, "where": true, "select": true, "as": true,
+	"using": true, "union": true, "all": true, "intersect": true, "except": true,
+	"lateral": true, "then": true, "else": true, "when": true, "case": true, "set": true,
+	"returning": true, "by": true, "with": true,
 }
 
 func isWordish(s string) bool {

@@ -1,6 +1,9 @@
 package fingerprint
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSameShape(t *testing.T) {
 	groups := [][]string{
@@ -65,9 +68,67 @@ func TestValuesAndRender(t *testing.T) {
 	if len(r.Values) != 2 || r.Values[0] != "42" || r.Values[1] != "it's" {
 		t.Errorf("values: %#v", r.Values)
 	}
-	if got := Fingerprint(`SELECT "User"."id" FROM "User" WHERE "User"."id" IN ($1,$2)`); got != `select "User"."id" from "User" where "User"."id" in(?...)` {
+	if got := Fingerprint(`SELECT "User"."id" FROM "User" WHERE "User"."id" IN ($1,$2)`); got != `select "User"."id" from "User" where "User"."id" in (?...)` {
 		t.Errorf("render prisma: %q", got)
 	}
+}
+
+// TestVersion1 freezes fingerprint format 1: baselines written by users depend
+// on these exact strings. Changing any of them requires bumping Version.
+func TestVersion1(t *testing.T) {
+	cases := map[string]string{
+		"SELECT * FROM (SELECT id FROM t) AS s":                  "select * from (select id from t) as s",
+		"SELECT * FROM t WHERE a IN (1,2) AND EXISTS (SELECT 1)": "select * from t where a in (?...) and exists (select ?)",
+		"INSERT INTO t (a, b) VALUES (1, 'x')":                   "insert into t(a, b) values (?...)",
+		"SELECT * FROM t WHERE x = -1":                           "select * from t where x = ?",
+		"SELECT * FROM t WHERE x = 5":                            "select * from t where x = ?",
+		"SELECT a - 1 FROM t":                                    "select a - ? from t",
+		"SELECT * FROM t WHERE active = true":                    "select * from t where active = ?",
+		"SELECT * FROM t WHERE deleted_at IS NULL":               "select * from t where deleted_at is null",
+		"SELECT count(*) FROM t":                                 "select count(*) from t",
+		"SELECT * FROM a JOIN b ON (a.id = b.a_id)":              "select * from a join b on (a.id = b.a_id)",
+	}
+	for in, want := range cases {
+		if got := Fingerprint(in); got != want {
+			t.Errorf("%q\n got  %q\n want %q", in, got, want)
+		}
+	}
+	if Version != 1 {
+		t.Errorf("Version changed: update this test with the new expectations")
+	}
+	r := Of("SELECT * FROM t WHERE x = -1")
+	if len(r.Values) != 1 || r.Values[0] != "-1" {
+		t.Errorf("signed value: %#v", r.Values)
+	}
+}
+
+func TestRedact(t *testing.T) {
+	cases := map[string]string{
+		"SELECT * FROM users WHERE email = 'ann@example.com' AND age > 41": "SELECT * FROM users WHERE email = ? AND age > ?",
+		"SELECT * FROM t WHERE id = $1":                                    "SELECT * FROM t WHERE id = $1",
+		"SELECT $$secret$$, E'x\\'y', x'ff'":                               "SELECT ?, ?, ?",
+		"SELECT 'unterminated secret":                                      "SELECT ?",
+		"SELECT $tag$never closed secret":                                  "SELECT ?",
+		"/* route='/a' */ SELECT \"col\" FROM t":                           "/* route='/a' */ SELECT \"col\" FROM t",
+		"SELECT * FROM t WHERE x = -7":                                     "SELECT * FROM t WHERE x = -?",
+	}
+	for in, want := range cases {
+		if got := Redact(in); got != want {
+			t.Errorf("Redact(%q)\n got  %q\n want %q", in, got, want)
+		}
+	}
+}
+
+func FuzzRedact(f *testing.F) {
+	f.Add("SELECT * FROM t WHERE a = 'secret' AND b = 42 AND c = $$x$$")
+	f.Add("SELECT $a$unterminated")
+	f.Fuzz(func(t *testing.T, s string) {
+		r := Redact(s)
+		// a quoted canary never survives
+		if strings.Contains(s, "'zzcanaryzz'") && strings.Contains(r, "zzcanaryzz") && !strings.Contains(s, "--") && !strings.Contains(s, "/*") && !strings.Contains(s, "\"") {
+			t.Fatalf("canary survived: %q -> %q", s, r)
+		}
+	})
 }
 
 func TestUnterminated(t *testing.T) {
