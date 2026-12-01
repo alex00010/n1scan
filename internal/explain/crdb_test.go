@@ -67,3 +67,18 @@ func TestYugabyteStorageFilter(t *testing.T) {
 		t.Fatalf("%+v %v", scans, err)
 	}
 }
+
+// Right after loading data CockroachDB has no statistics: the plan says
+// "missing stats" and the row count is left for the caller to count.
+func TestCRDBSuggestionMissingStats(t *testing.T) {
+	plan := strings.Replace(crdbPlan, "200,000 (100% of the table; stats collected 2 minutes ago)", "1,000 (missing stats)", 1)
+	s := CRDBSuggestion(strings.Split(plan, "\n"), 1000)
+	if s == nil || s.EstRows != 0 || s.Table != "n1demo.public.posts" {
+		t.Fatalf("%+v", s)
+	}
+	for name, ok := range map[string]bool{"n1demo.public.posts": true, `"my db".public.posts`: true, "posts; drop table x": false} {
+		if crdbTable.MatchString(name) != ok {
+			t.Errorf("crdbTable(%q) = %v", name, !ok)
+		}
+	}
+}

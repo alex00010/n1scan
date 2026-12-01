@@ -63,8 +63,30 @@ func (e *Explainer) suggestCRDB(ctx context.Context, sql string) (*event.Suggest
 			lines = append(lines, string(r[0]))
 		}
 	}
-	return CRDBSuggestion(lines, e.cfg.MinRows), nil
+	s := CRDBSuggestion(lines, e.cfg.MinRows)
+	if s != nil && s.EstRows == 0 {
+		// no statistics yet: count up to --min-rows rows of the table the
+		// recommendation is for (its name comes from CockroachDB, qualified)
+		if s.Table == "" || !crdbTable.MatchString(s.Table) {
+			return nil, nil
+		}
+		n, err := countUpTo(ctx, tx, s.Table, e.cfg.MinRows)
+		if err != nil {
+			return nil, err
+		}
+		if n < e.cfg.MinRows {
+			return nil, nil
+		}
+		s.EstRows = n
+		crdbReason(s)
+		s.Reason = strings.Replace(s.Reason, "(~", "(at least ", 1)
+	}
+	return s, nil
 }
+
+// crdbTable is a qualified table name as CockroachDB prints it in a
+// recommendation (db.schema.table, each part a plain or quoted identifier).
+var crdbTable = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")(?:\.(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")){0,2}$`)
 
 // sampleValue is a literal of a CockroachDB type, for EXPLAIN EXECUTE.
 func sampleValue(t string) string {
@@ -114,7 +136,9 @@ func CRDBSuggestion(lines []string, minRows float64) *event.Suggestion {
 			ddl = strings.TrimSpace(m[1])
 		}
 	}
-	if ddl == "" || rows < minRows {
+	// rows stays 0 when the table has no statistics yet (fresh data: the plan
+	// says "missing stats"); the caller then counts the table
+	if ddl == "" || (rows > 0 && rows < minRows) {
 		return nil
 	}
 	s := &event.Suggestion{DDL: ddl, EstRows: rows}
@@ -127,6 +151,17 @@ func CRDBSuggestion(lines []string, minRows float64) *event.Suggestion {
 	if !strings.HasSuffix(s.DDL, ";") {
 		s.DDL += ";"
 	}
-	s.Reason = fmt.Sprintf("full scan of %s (~%.0f rows); index recommended by CockroachDB's optimizer (EXPLAIN), built online without blocking writes", s.Table, rows)
+	crdbReason(s)
 	return s
+}
+
+func crdbReason(s *event.Suggestion) {
+	s.Reason = fmt.Sprintf("full scan of %s (~%.0f rows); index recommended by CockroachDB's optimizer (EXPLAIN), built online without blocking writes", s.Table, s.EstRows)
+}
+
+// countUpTo counts a table's rows, stopping at limit (cheap on any size).
+func countUpTo(ctx context.Context, tx pgx.Tx, table string, limit float64) (float64, error) {
+	var n float64
+	err := tx.QueryRow(ctx, fmt.Sprintf("SELECT count(*)::float8 FROM (SELECT 1 FROM %s LIMIT %d) s", table, int64(limit))).Scan(&n)
+	return n, err
 }

@@ -26,6 +26,11 @@ postgres-*)
   psql "$base/postgres?sslmode=disable" -qc "CREATE DATABASE n1demo" >&2
   psql "$base/n1demo?sslmode=disable" -q -f "$schema" >&2
   psql "$base/n1demo?sslmode=disable" -q -f "$here/../testdata/explain.sql" >&2
+  # Django 6.1 needs PostgreSQL 15+, Django 5.2 LTS 14+, Django 4.2 13+
+  case "$v" in
+  13) echo "N1SCAN_DJANGO=django>=4.2,<5" ;;
+  14) echo "N1SCAN_DJANGO=django>=5.2,<6" ;;
+  esac
   echo "N1SCAN_TEST_UPSTREAM=127.0.0.1:5432"
   echo "N1SCAN_TEST_PASSWORD=postgres"
   dsn="$base/n1demo?sslmode=disable"

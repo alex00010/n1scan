@@ -127,7 +127,7 @@ jobs:
           (cd clients/prisma7 && npm ci && npx prisma generate)
           (cd clients/go && go build -o goclient .)
           python -m venv clients/python/.venv
-          clients/python/.venv/bin/pip install "psycopg[binary]" sqlalchemy sqlalchemy-cockroachdb asyncpg django
+          clients/python/.venv/bin/pip install "psycopg[binary]" sqlalchemy sqlalchemy-cockroachdb asyncpg "${N1SCAN_DJANGO:-django}"
       - name: Client matrix
         run: node clients/matrix.mjs
         env:

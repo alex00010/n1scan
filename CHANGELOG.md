@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- CockroachDB: index suggestions from the optimizer's own recommendation in
+  `EXPLAIN` (CockroachDB has no `FORMAT JSON` or `GENERIC_PLAN`);
+  parameterised statements are prepared and executed with typed sample
+  values. The 13-client matrix passes (`clients/MATRIX-RESULTS-COCKROACHDB.md`).
+- YugabyteDB: index suggestions read its pushed-down `Storage Filter` /
+  `Remote Filter`. The 13-client matrix passes
+  (`clients/MATRIX-RESULTS-YUGABYTEDB.md`).
+- CI runs the client matrix on PostgreSQL 13, 14, 15, 16 and 17 (plus the
+  integration tests), CockroachDB v26.4.1 and YugabyteDB 2026.1.3.2, on every
+  pull request (`clients/compat-db.sh`).
+- README: "Tested databases".
+
 ## v0.7.0 (2026-12-01)
 
 ### Added
