@@ -26,6 +26,10 @@ type Config struct {
 	Ignore    []*regexp.Regexp
 	// Duplicates also reports bursts where every execution has identical values.
 	Duplicates bool
+	// Busy, when set, reports whether a connection has a statement in flight.
+	// A burst is not closed by Sweep while its connection is busy, so loops of
+	// slow statements (each longer than Gap) are still seen as one burst.
+	Busy func(conn int64) bool
 }
 
 type key struct {
@@ -37,6 +41,7 @@ type burst struct {
 	f        event.Finding
 	values   map[uint64]struct{}
 	lastEnd  time.Time
+	lastConn int64
 	reported bool
 	before   []recentQ // statements seen on the connection before the burst began
 }
@@ -105,6 +110,11 @@ func (d *Detector) Interesting(fp string) bool {
 
 // Observe feeds one completed execution.
 func (d *Detector) Observe(q event.Query) {
+	if q.Tag == "ROLLBACK" && d.cfg.Scope != ScopeGlobal {
+		// test frameworks roll back after every test: a burst never spans one
+		d.closeConn(q.ConnID)
+		return
+	}
 	if !d.Interesting(q.Fingerprint) {
 		return
 	}
@@ -130,6 +140,7 @@ func (d *Detector) Observe(q event.Query) {
 			ConnID:      k.conn,
 			Fingerprint: q.Fingerprint,
 			FirstSQL:    q.SQL,
+			RawSQL:      q.RawSQL,
 			FirstParams: q.Params,
 			First:       q.Start,
 		}
@@ -150,9 +161,10 @@ func (d *Detector) Observe(q event.Query) {
 	if end.After(b.lastEnd) {
 		b.lastEnd = end
 	}
+	b.lastConn = q.ConnID
 	if !b.reported && b.f.Count >= d.cfg.Threshold {
-		b.f.Kind = kindOf(b.f.Distinct)
-		if b.f.Kind == event.KindNPlusOne || d.cfg.Duplicates {
+		b.f.Kind = kindOf(b.f.Fingerprint, b.f.Distinct)
+		if b.f.Kind != event.KindDuplicate || d.cfg.Duplicates {
 			d.nextID++
 			b.f.ID = d.nextID
 			b.f.ParentSQL = d.parentLocked(b, q.ConnID)
@@ -204,11 +216,45 @@ func (d *Detector) Forget(conn int64) {
 	d.mu.Unlock()
 }
 
-func kindOf(distinct int) string {
-	if distinct > 1 {
-		return event.KindNPlusOne
+func kindOf(fp string, distinct int) string {
+	if distinct <= 1 {
+		return event.KindDuplicate
 	}
-	return event.KindDuplicate
+	if IsWrite(fp) {
+		return event.KindBatchable
+	}
+	return event.KindNPlusOne
+}
+
+// IsWrite reports whether a fingerprint is a data-modifying statement.
+func IsWrite(fp string) bool {
+	first := fp
+	if i := strings.IndexAny(fp, " ("); i >= 0 {
+		first = fp[:i]
+	}
+	switch first {
+	case "insert", "update", "delete", "merge", "copy":
+		return true
+	case "with":
+		// a CTE wrapping a write: "with x as (...) insert into ..."
+		return strings.Contains(fp, ") insert into ") || strings.Contains(fp, ") update ") || strings.Contains(fp, ") delete from ")
+	}
+	return false
+}
+
+// closeConn closes the bursts of one connection.
+func (d *Detector) closeConn(conn int64) {
+	d.mu.Lock()
+	var out []event.Finding
+	for k, b := range d.bursts {
+		if k.conn == conn {
+			if f, ok := d.closeLocked(k, b); ok {
+				out = append(out, f)
+			}
+		}
+	}
+	d.mu.Unlock()
+	d.send(out)
 }
 
 func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
@@ -217,17 +263,28 @@ func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
 		return event.Finding{}, false
 	}
 	f := b.f
-	f.Kind = kindOf(f.Distinct)
+	f.Kind = kindOf(f.Fingerprint, f.Distinct)
 	f.Final = true
 	return f, true
 }
 
-// Sweep closes bursts that have been quiet for longer than the gap.
-func (d *Detector) Sweep(now time.Time) {
+// maxHold bounds how long a busy connection keeps a quiet burst open.
+const maxHold = 2 * time.Minute
+
+// Sweep closes bursts that have been quiet for longer than the gap, unless
+// their connection is still running a statement (which may be the next
+// repetition).
+func (d *Detector) Sweep(now time.Time) { d.sweep(now, false) }
+
+func (d *Detector) sweep(now time.Time, force bool) {
 	d.mu.Lock()
 	var out []event.Finding
 	for k, b := range d.bursts {
-		if now.Sub(b.lastEnd) > d.cfg.Gap {
+		quiet := now.Sub(b.lastEnd)
+		if !force && d.cfg.Busy != nil && quiet < maxHold && d.cfg.Busy(b.lastConn) {
+			continue
+		}
+		if force || quiet > d.cfg.Gap {
 			if f, ok := d.closeLocked(k, b); ok {
 				out = append(out, f)
 			}
@@ -238,7 +295,7 @@ func (d *Detector) Sweep(now time.Time) {
 }
 
 // Flush closes every open burst.
-func (d *Detector) Flush() { d.Sweep(time.Now().Add(100 * 365 * 24 * time.Hour)) }
+func (d *Detector) Flush() { d.sweep(time.Now(), true) }
 
 func (d *Detector) send(fs []event.Finding) {
 	if d.notify == nil {

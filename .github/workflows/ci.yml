@@ -34,6 +34,8 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE n1demo"
           psql -h 127.0.0.1 -U postgres -d n1demo -f testdata/demo.sql
           psql -h 127.0.0.1 -U postgres -d n1demo -f testdata/explain.sql
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - run: go build -o n1scan ./cmd/n1scan
@@ -57,3 +59,52 @@ jobs:
         run: node clients/matrix.mjs
         env:
           N1SCAN_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+
+      - name: Action self-test, clean run
+        uses: ./
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+        with:
+          binary: ./n1scan
+          command: clients/go/goclient pgx ok
+          comment: "false"
+      - name: Action self-test, N+1 must fail
+        id: n1
+        continue-on-error: true
+        uses: ./
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+        with:
+          binary: ./n1scan
+          command: clients/go/goclient pgx n1
+          comment: "false"
+      - name: Action self-test, baseline accepts the known N+1
+        uses: ./
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+        with:
+          binary: ./n1scan
+          command: clients/go/goclient pgx n1
+          baseline: ${{ runner.temp }}/n1scan.baseline.json
+          comment: "false"
+      - name: Check self-test results
+        run: |
+          test "${{ steps.n1.outputs.exit-code }}" = "1"
+          ./n1scan run --ci --baseline "$RUNNER_TEMP/n1scan.baseline.json" -- clients/go/goclient pgx n1
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+
+  other-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go build ./cmd/n1scan

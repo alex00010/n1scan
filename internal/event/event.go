@@ -11,6 +11,7 @@ type Query struct {
 	Database    string        `json:"db,omitempty"`
 	User        string        `json:"user,omitempty"`
 	SQL         string        `json:"sql"`
+	RawSQL      string        `json:"-"` // original text when SQL was redacted (used for EXPLAIN only)
 	Fingerprint string        `json:"fingerprint"`
 	Params      []string      `json:"params,omitempty"`
 	ValuesKey   uint64        `json:"-"` // hash of literal/parameter values
@@ -23,8 +24,9 @@ type Query struct {
 
 // Kind of a Finding.
 const (
-	KindNPlusOne  = "n+1"       // same shape, different values, in a burst
+	KindNPlusOne  = "n+1"       // same read shape, different values, in a burst
 	KindDuplicate = "duplicate" // same shape and same values, in a burst
+	KindBatchable = "batchable" // INSERT/UPDATE/DELETE/MERGE once per row, in a burst
 )
 
 // Finding is a burst of repeated statements reported by the detector.
@@ -34,6 +36,7 @@ type Finding struct {
 	ConnID      int64         `json:"conn"`
 	Fingerprint string        `json:"fingerprint"`
 	FirstSQL    string        `json:"first_sql"`
+	RawSQL      string        `json:"-"`                    // unredacted FirstSQL, for EXPLAIN
 	ParentSQL   string        `json:"parent_sql,omitempty"` // statement that ran just before the burst (the "1")
 	LastSQL     string        `json:"last_sql"`
 	FirstParams []string      `json:"first_params,omitempty"`

@@ -1,0 +1,37 @@
+name: action-test
+
+# Checks that the action downloads, verifies and runs a published release on
+# every runner OS. Without a database the run measures nothing, so the
+# expected exit status is 2.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: release tag to test
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: n1
+        continue-on-error: true
+        uses: ./
+        env:
+          DATABASE_URL: postgres://nobody:none@127.0.0.1:5432/none
+        with:
+          version: ${{ github.event.inputs.version || github.event.release.tag_name || 'latest' }}
+          command: echo hello
+          comment: "false"
+      - shell: bash
+        run: test "${{ steps.n1.outputs.exit-code }}" = "2"

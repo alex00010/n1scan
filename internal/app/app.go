@@ -10,6 +10,7 @@ import (
 	"github.com/alex00010/n1scan/internal/detect"
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/explain"
+	"github.com/alex00010/n1scan/internal/fingerprint"
 	"github.com/alex00010/n1scan/internal/proxy"
 	"github.com/alex00010/n1scan/internal/report"
 )
@@ -27,7 +28,10 @@ type Options struct {
 	Duplicates  bool
 	Ignore      []*regexp.Regexp
 	MinRows     float64
-	Logf        func(string, ...any)
+	// Redact hides literal values and bound parameters before any output
+	// sees a statement. The raw text is only used for EXPLAIN.
+	Redact bool
+	Logf   func(string, ...any)
 }
 
 // Sink receives events. Methods may be called from many goroutines.
@@ -72,6 +76,10 @@ func Start(opts Options, sinks ...Sink) (*App, error) {
 		Scope:      opts.Scope,
 		Duplicates: opts.Duplicates,
 		Ignore:     opts.Ignore,
+		Busy: func(conn int64) bool {
+			srv := a.server()
+			return srv != nil && srv.Busy(conn)
+		},
 	}, a.onFinding)
 	if opts.DSN != "" {
 		a.exp = explain.New(explain.Config{DSN: opts.DSN, MinRows: opts.MinRows})
@@ -88,10 +96,18 @@ func Start(opts Options, sinks ...Sink) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.mu.Lock()
 	a.srv = srv
+	a.mu.Unlock()
 	go func() { a.served <- srv.Serve() }()
 	go a.sweep()
 	return a, nil
+}
+
+func (a *App) server() *proxy.Server {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.srv
 }
 
 // Addr is the listening address.
@@ -145,7 +161,15 @@ func (a *App) onQuery(q event.Query) {
 	if q.App == "n1scan-explain" {
 		return
 	}
-	a.Summary.AddQuery()
+	if a.opts.Redact {
+		q.RawSQL = q.SQL
+		q.SQL = fingerprint.Redact(q.SQL)
+		q.Params = nil
+		if q.Err != "" {
+			q.Err = fingerprint.RedactMessage(q.Err)
+		}
+	}
+	a.Summary.AddQuery(q.Fingerprint)
 	for _, s := range a.sinks {
 		s.Query(q)
 	}
@@ -157,7 +181,11 @@ func (a *App) onFinding(f event.Finding) {
 	if sg, ok := a.suggested[f.Fingerprint]; ok {
 		f.Suggestion = sg
 	}
-	needExplain := a.exp != nil && f.Kind == event.KindNPlusOne && !a.asked[f.Fingerprint] && explain.Explainable(f.FirstSQL)
+	raw := f.RawSQL
+	if raw == "" {
+		raw = f.FirstSQL
+	}
+	needExplain := a.exp != nil && f.Kind == event.KindNPlusOne && !a.asked[f.Fingerprint] && explain.Explainable(raw)
 	if needExplain {
 		a.asked[f.Fingerprint] = true
 		a.explains.Add(1)
@@ -171,7 +199,7 @@ func (a *App) onFinding(f event.Finding) {
 		s.Finding(f)
 	}
 	if needExplain {
-		go a.explainFor(f.Fingerprint, f.FirstSQL)
+		go a.explainFor(f.Fingerprint, raw)
 	}
 }
 
@@ -181,7 +209,11 @@ func (a *App) explainFor(fp, sql string) {
 	defer cancel()
 	sg, err := a.exp.Suggest(ctx, sql)
 	if err != nil {
-		sg = &event.Suggestion{PlanError: err.Error()}
+		msg := err.Error()
+		if a.opts.Redact {
+			msg = fingerprint.RedactMessage(msg)
+		}
+		sg = &event.Suggestion{PlanError: msg}
 	}
 	if sg == nil {
 		return

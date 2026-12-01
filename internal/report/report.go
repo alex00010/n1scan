@@ -21,6 +21,7 @@ type Entry struct {
 	Example     string            `json:"example_sql"`
 	Parent      string            `json:"parent_sql,omitempty"`
 	Params      []string          `json:"example_params,omitempty"`
+	Distinct    int               `json:"distinct_values"`
 	Bursts      int               `json:"bursts"`
 	Executions  int               `json:"executions"`
 	MaxBurst    int               `json:"max_burst"`
@@ -33,6 +34,7 @@ type Summary struct {
 	mu      sync.Mutex
 	entries map[string]*Entry
 	order   []string
+	shapes  map[string]int // executions per fingerprint (capped)
 	Queries int64
 	Conns   int64
 	Started time.Time
@@ -40,11 +42,37 @@ type Summary struct {
 
 // NewSummary returns an empty summary.
 func NewSummary() *Summary {
-	return &Summary{entries: map[string]*Entry{}, Started: time.Now()}
+	return &Summary{entries: map[string]*Entry{}, shapes: map[string]int{}, Started: time.Now()}
 }
 
-// AddQuery counts a query.
-func (s *Summary) AddQuery() { s.mu.Lock(); s.Queries++; s.mu.Unlock() }
+const maxShapes = 20000
+
+// AddQuery counts a query and its fingerprint.
+func (s *Summary) AddQuery(fp string) {
+	s.mu.Lock()
+	s.Queries++
+	if _, ok := s.shapes[fp]; ok || len(s.shapes) < maxShapes {
+		s.shapes[fp]++
+	}
+	s.mu.Unlock()
+}
+
+// Shapes returns executions per fingerprint, most executed first.
+func (s *Summary) Shapes() []Statement {
+	s.mu.Lock()
+	out := make([]Statement, 0, len(s.shapes))
+	for fp, n := range s.shapes {
+		out = append(out, Statement{Fingerprint: fp, Executions: n})
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Executions != out[j].Executions {
+			return out[i].Executions > out[j].Executions
+		}
+		return out[i].Fingerprint < out[j].Fingerprint
+	})
+	return out
+}
 
 // AddConn counts a connection.
 func (s *Summary) AddConn() { s.mu.Lock(); s.Conns++; s.mu.Unlock() }
@@ -59,8 +87,11 @@ func (s *Summary) AddFinding(f event.Finding) {
 		s.entries[f.Fingerprint] = e
 		s.order = append(s.order, f.Fingerprint)
 	}
-	if f.Kind == event.KindNPlusOne {
+	if f.Kind != event.KindDuplicate {
 		e.Kind = f.Kind
+	}
+	if f.Distinct > e.Distinct {
+		e.Distinct = f.Distinct
 	}
 	e.Bursts++
 	e.Executions += f.Count
@@ -179,17 +210,15 @@ func (t *Text) Finding(f event.Finding) {
 	if f.Final {
 		return
 	}
-	label := "N+1"
-	code := "1;31"
-	if f.Kind == event.KindDuplicate {
-		label, code = "DUPLICATE", "1;33"
-	}
+	label, code := Label(f.Kind)
 	fmt.Fprintf(t.w, "%s %s conn %d: same query %d+ times in %s\n    %s\n", t.c(code, label), time.Now().Format("15:04:05"), f.ConnID, f.Count, Dur(f.Span), Short(f.FirstSQL, 200))
 	if f.ParentSQL != "" {
 		fmt.Fprintf(t.w, "    %s %s\n", t.c("2", "after:"), Short(f.ParentSQL, 200))
 	}
 	if len(f.FirstParams) > 0 {
 		fmt.Fprintf(t.w, "    params: %s … %s\n", strings.Join(f.FirstParams, ", "), strings.Join(f.LastParams, ", "))
+	} else if f.Distinct > 1 {
+		fmt.Fprintf(t.w, "    %s\n", t.c("2", fmt.Sprintf("values: %d distinct so far (hidden; --show-values prints them)", f.Distinct)))
 	}
 }
 
@@ -211,16 +240,17 @@ func (t *Text) Summary(s *Summary) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	es := s.Entries()
-	fmt.Fprintf(t.w, "\n%s %d queries on %d connections in %s\n", t.c("1", "n1scan summary:"), s.Queries, s.Conns, Dur(time.Since(s.Started)))
+	fmt.Fprintf(t.w, "\n%s %s on %s in %s\n", t.c("1", "n1scan summary:"), plural(int(s.Queries), "query", "queries"), plural(int(s.Conns), "connection", "connections"), Dur(time.Since(s.Started)))
+	if s.Queries == 0 {
+		fmt.Fprintln(t.w, t.c("1;33", "  no queries went through the proxy: nothing was measured"))
+		return
+	}
 	if len(es) == 0 {
 		fmt.Fprintln(t.w, t.c("32", "  no N+1 patterns found"))
 		return
 	}
 	for i, e := range es {
-		label, code := "N+1", "1;31"
-		if e.Kind == event.KindDuplicate {
-			label, code = "DUPLICATE", "1;33"
-		}
+		label, code := Label(e.Kind)
 		fmt.Fprintf(t.w, "\n  %d. %s  %d executions in %d burst(s), largest %d, %s spent\n     %s\n", i+1, t.c(code, label), e.Executions, e.Bursts, e.MaxBurst, Dur(e.Total), Short(e.Fingerprint, 300))
 		if e.Parent != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "after:"), Short(e.Parent, 300))
@@ -230,6 +260,17 @@ func (t *Text) Summary(s *Summary) {
 		}
 	}
 	fmt.Fprintln(t.w)
+}
+
+// Label returns the display name and ANSI colour of a finding kind.
+func Label(kind string) (string, string) {
+	switch kind {
+	case event.KindDuplicate:
+		return "DUPLICATE", "1;33"
+	case event.KindBatchable:
+		return "BATCHABLE", "1;35"
+	}
+	return "N+1", "1;31"
 }
 
 // Dur formats a duration compactly.

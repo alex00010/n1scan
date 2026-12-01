@@ -13,3 +13,5 @@ __pycache__/
 /clients/prisma7/generated/
 *~
 /HANDOFF-PROGRESO.md
+*.exe
+/clients/go/goclient

@@ -50,6 +50,14 @@ type Server struct {
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
 	closed atomic.Bool
+	trs    sync.Map // connection id -> *tracker
+}
+
+// Busy reports whether connection id has a statement in flight (sent to the
+// server and not yet answered). It never blocks on the traffic path.
+func (s *Server) Busy(id int64) bool {
+	v, ok := s.trs.Load(id)
+	return ok && v.(*tracker).busy.Load()
 }
 
 // IsLoopback reports whether a listen address only binds to loopback.
@@ -220,6 +228,8 @@ func (s *Server) handle(client net.Conn) {
 	if pgwire.StartupCode(startup)>>16 == 3 { // protocol 3.x
 		params = pgwire.StartupParams(startup)
 		tr = newTracker(id, params, s.cfg.OnQuery)
+		s.trs.Store(id, tr)
+		defer s.trs.Delete(id)
 	}
 	if s.cfg.OnConn != nil {
 		s.cfg.OnConn(id, true, params)

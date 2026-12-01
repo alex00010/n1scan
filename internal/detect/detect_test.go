@@ -150,3 +150,65 @@ func TestParentQuery(t *testing.T) {
 		t.Error("Forget kept state")
 	}
 }
+
+func TestWriteLoopIsBatchable(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	for i := 0; i < 8; i++ {
+		d.Observe(q(1, "INSERT INTO posts (author_id, title) VALUES ($1, $2)", uint64(i), t0.Add(time.Duration(i)*time.Millisecond)))
+	}
+	d.Flush()
+	if len(r.fs) != 2 || r.fs[1].Kind != event.KindBatchable {
+		t.Fatalf("want a batchable finding, got %+v", r.fs)
+	}
+	for _, fp := range []string{"update t set a = ?", "delete from t where id = ?", "with x as (select ?) insert into t select * from x"} {
+		if !IsWrite(fp) {
+			t.Errorf("IsWrite(%q) = false", fp)
+		}
+	}
+	if IsWrite("select * from t") {
+		t.Error("select is not a write")
+	}
+}
+
+func TestRollbackEndsBursts(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	at := t0
+	// three tests, each doing 3 lookups and rolling back: never 5 in one test
+	for test := 0; test < 3; test++ {
+		for i := 0; i < 3; i++ {
+			at = at.Add(time.Millisecond)
+			d.Observe(q(1, "SELECT * FROM users WHERE id = $1", uint64(test*10+i), at))
+		}
+		at = at.Add(time.Millisecond)
+		rb := q(1, "ROLLBACK", 0, at)
+		rb.Tag = "ROLLBACK"
+		d.Observe(rb)
+	}
+	d.Flush()
+	if len(r.fs) != 0 {
+		t.Fatalf("lookups in separate rolled-back tests are not an N+1: %+v", r.fs)
+	}
+}
+
+func TestSlowStatementsStayInOneBurst(t *testing.T) {
+	r := &rec{}
+	busy := true
+	d := New(Config{Gap: 100 * time.Millisecond, Busy: func(int64) bool { return busy }}, r.add)
+	at := t0
+	for i := 0; i < 6; i++ {
+		// each statement takes 300ms, longer than the gap; the sweeper runs
+		// while the next one is in flight
+		qq := q(1, "SELECT * FROM big WHERE owner_id = $1", uint64(i), at)
+		qq.Duration = 300 * time.Millisecond
+		d.Observe(qq)
+		at = at.Add(300 * time.Millisecond)
+		d.Sweep(at.Add(200 * time.Millisecond))
+	}
+	busy = false
+	d.Flush()
+	if len(r.fs) != 2 || r.fs[1].Count != 6 {
+		t.Fatalf("want one burst of 6 slow statements, got %+v", r.fs)
+	}
+}
