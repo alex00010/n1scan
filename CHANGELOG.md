@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.4.0 (2026-12-01)
+
+For coding agents, and a demo anyone can run.
+
+### Added
+- `n1scan mcp`: a Model Context Protocol server over stdio with two tools,
+  `n1scan_scan` (run a command through n1scan; findings, proven parent,
+  report path) and `n1scan_diff` (compare two reports; verified or not).
+- Claude Code plugin and marketplace in `.claude-plugin/` (skill + MCP
+  server): `claude plugin marketplace add alex00010/n1scan`, then
+  `claude plugin install n1scan@n1scan`.
+- `docs/demo-cli.gif`, recorded from the real `n1scan demo` output
+  (`docs/demo/record_demo.py`), and `n1scan demo --color`.
+
+### Changed
+- When a client never asked for column names, lineage reads "came from its
+  1st column" instead of quoting a placeholder name.
+- README: agent section, demo GIF first, updated "How it works" and index
+  suggestion notes; `bench/overhead` explains the 16-client cost with a
+  profile (forwarding without any analysis costs the same).
+- CONTRIBUTING: current layout, `eval/` and `pgfake`.
+
 ## v0.3.1 (2026-12-01)
 
 ### Added

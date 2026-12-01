@@ -1,0 +1,15 @@
+{
+  "name": "n1scan",
+  "description": "Find the N+1 queries in an app that uses PostgreSQL, fix them, and prove the fix by measuring the real queries before and after.",
+  "author": { "name": "alex00010" },
+  "homepage": "https://github.com/alex00010/n1scan",
+  "repository": "https://github.com/alex00010/n1scan",
+  "license": "MIT",
+  "keywords": ["postgres", "postgresql", "n+1", "orm", "performance", "sql"],
+  "mcpServers": {
+    "n1scan": {
+      "command": "npx",
+      "args": ["-y", "n1scan", "mcp"]
+    }
+  }
+}

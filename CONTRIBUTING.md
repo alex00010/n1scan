@@ -8,14 +8,19 @@ Thanks for looking. Issues and pull requests are welcome; small focused PRs are 
 
 | Path | What |
 |---|---|
-| `cmd/n1scan` | CLI: flags, `run` subcommand, output selection |
+| `cmd/n1scan` | CLI: `run`, `diff`, `demo`, `mcp`, the CI gate and budgets |
 | `internal/pgwire` | reading protocol frames (no interpretation beyond what we need) |
 | `internal/proxy` | the proxy and the per-connection protocol tracker |
-| `internal/fingerprint` | SQL normalisation and statement splitting |
-| `internal/detect` | burst / N+1 detection |
+| `internal/fingerprint` | SQL normalisation, redaction, statement splitting, sqlcommenter tags |
+| `internal/lineage` | hashed result samples and parameter values; proves a loop's parent |
+| `internal/detect` | bursts and their kind (n+1, batchable, parallel, pagination, duplicate) |
 | `internal/explain` | read-only EXPLAIN and index suggestions |
-| `internal/report`, `internal/tui` | text/JSON output and the live screen |
+| `internal/report`, `internal/tui` | text, JSON and Markdown output, report documents, diff; the live screen |
+| `internal/config` | `.n1scan.yaml` query budgets |
+| `internal/pgfake` | an in-process PostgreSQL (simple protocol) for the demo and for tests |
 | `clients/` | real-driver test matrix (Go, Node, Python, psql) |
+| `eval/` | scenarios with a known answer and the precision/recall gate |
+| `bench/` | benchmark against sql-tap and proxy overhead |
 | `examples/` | demo apps |
 
 ## Rules of the road
@@ -26,10 +31,11 @@ Thanks for looking. Issues and pull requests are welcome; small focused PRs are 
 
 ## Running the tests
 
-Unit tests need nothing:
+Unit tests, and the proxy tests that run against `internal/pgfake`, need nothing:
 
 ```sh
 go test ./...
+go run ./cmd/n1scan demo
 ```
 
 Integration tests need a PostgreSQL 16+ server with the demo schema. With Docker:
@@ -55,6 +61,14 @@ node clients/matrix.mjs
 ```
 
 Add a client by writing a script that takes `n1` or `ok`, reads `DATABASE_URL`, and prints `RESULT <authors> <posts>`, then add one line to `clients/matrix.mjs`.
+
+The detection-quality gate runs every scenario in `eval/scenarios.mjs` through n1scan and checks the answer (needs the same database; CI fails below precision 0.95 or recall 0.90):
+
+```sh
+N1SCAN_TEST_DSN=postgres://postgres:postgres@127.0.0.1:55432/n1demo?sslmode=disable node eval/run.mjs --gate
+```
+
+A false positive or a missed N+1 you hit in a real app is the most useful contribution there is: add it to `eval/scenarios.mjs` with its expected answer in `eval/run.mjs`, even if the detector does not pass it yet.
 
 ## Commit style
 

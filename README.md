@@ -5,11 +5,13 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
 
-**Find N+1 queries by watching your app's PostgreSQL traffic, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
+**Find N+1 queries by watching your app's PostgreSQL traffic, prove which query caused each loop, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
 
 n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. Query values never appear in its output unless you ask for them.
 
-![n1scan live screen](docs/demo.gif)
+![n1scan demo: a loop of count queries, the parent query proven, then the fix](docs/demo-cli.gif)
+
+On a real app (the [Prisma example](examples/prisma-blog), PostgreSQL 18):
 
 ```text
 $ n1scan run -- npm run demo
@@ -33,7 +35,7 @@ n1scan summary: 51 queries on 1 connection in 2.40s
 
 `after:` is the "1" of the N+1: the query whose rows your code iterates over. n1scan keeps salted hashes of the first rows each query returns and checks whether the loop's parameters came out of them, so when it can, it proves the link instead of guessing: `parent proven: 50/50 values of $1 came from its column "id", in row order`. That also works when the parent ran on another connection of a pool.
 
-That is real output from the [Prisma example](examples/prisma-blog): a loop of `prisma.post.count()` calls that looks harmless in code. The fixed version (`include: { _count: … }`) is one query, and `n1scan diff` confirms it:
+The loop is a `prisma.post.count()` per author that looks harmless in code. The fixed version (`include: { _count: … }`) is one query, and `n1scan diff` confirms it:
 
 ```text
 $ n1scan run --report before.json -- npm run demo
@@ -100,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.3.0
+      - uses: alex00010/n1scan@v0.4.0
         with:
           command: npm test
           baseline: n1scan.baseline.json
@@ -148,7 +150,7 @@ budgets:
 
 n1scan reads `.n1scan.yaml` when it exists (or `--config FILE`), reports every limit in the summary and the PR comment, and with `--ci` fails when one is exceeded. Unknown keys are an error, so a typo never disables a budget. A useful pattern: seed 50-100 rows in an integration test and set a flat limit, which catches anything that grows with the number of rows without breaking on one extra constant query.
 
-### Verify a fix (you or your coding agent)
+### Verify a fix
 
 ```sh
 n1scan run --report before.json -- npm test
@@ -157,7 +159,21 @@ n1scan run --report after.json -- npm test
 n1scan diff before.json after.json            # --format md or json for agents and PR comments
 ```
 
-`diff` exits `0` when nothing new appeared, `1` when the change added a finding, and `2` when the comparison proves nothing: the second run captured no queries, the commands differ, or the command failed. The skill in [`skills/n1scan`](skills/n1scan/SKILL.md) teaches coding agents (Claude Code, Codex, Cursor and others that read `SKILL.md`) this before/after loop, and tells them never to raise thresholds or edit the baseline to get a green check. Copy the folder into `.claude/skills/` or `.agents/skills/` in your project.
+`diff` exits `0` when nothing new appeared, `1` when the change added a finding, and `2` when the comparison proves nothing: the second run captured no queries, the commands differ, or the command failed.
+
+### With a coding agent
+
+n1scan measures; your agent writes the fix. Three ways to wire it in:
+
+- **Claude Code plugin** (skill + MCP server):
+  ```sh
+  claude plugin marketplace add alex00010/n1scan
+  claude plugin install n1scan@n1scan
+  ```
+- **MCP server** for any MCP client: `n1scan mcp` serves two tools over stdio, `n1scan_scan` (run a command through n1scan, get the findings, the proven parent and a report path) and `n1scan_diff` (compare two reports, say whether the fix is verified). For Claude Code: `claude mcp add --transport stdio n1scan -- npx -y n1scan mcp`.
+- **Skill only**: copy [`skills/n1scan`](skills/n1scan/SKILL.md) into `.claude/skills/` or `.agents/skills/` (read by Claude Code, Codex, Cursor and others that support `SKILL.md`).
+
+The skill gives the agent one protocol: measure, fix the loop in the ORM, measure again with the same command, and report "verified" only when `diff` says so; never raise thresholds, edit the baseline or touch `.n1scan.yaml` to get a green check.
 
 ### Point to the request and the line of code
 
@@ -169,6 +185,8 @@ The wire does not know which line of your code sent a query. If your app adds a 
 Without tags, n1scan falls back to the connection and to lineage.
 
 ### Live screen
+
+![n1scan live screen](docs/demo.gif)
 
 ```sh
 n1scan --dsn postgres://me:secret@localhost:5432/app
@@ -214,7 +232,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `--baseline FILE` | | compare with an earlier report; with `--ci` only new findings fail |
 | `--update-baseline` | off | write `--baseline` from this run instead of comparing |
 | `--fail-on` | `new` | with a baseline: `new`, `worse` (new or grown) or `any` |
-| `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate` |
+| `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate`, `parallel`, `pagination` |
 | `--allow-growth` | `20` | percent a known finding's largest burst may grow before it is `worse` |
 | `--config FILE` | `.n1scan.yaml` if present | query budgets (see above) |
 
@@ -224,10 +242,10 @@ The live screen shows findings (worst first), the selected finding's index sugge
 2. **Protocol tracking.** Simple queries (`Q`, split at top-level semicolons) and the extended protocol (`Parse`/`Bind`/`Execute`/`Sync`, including pipelining and errors in the middle of a pipeline) are matched with the server's `CommandComplete`/`ErrorResponse`/`ReadyForQuery` to get each statement's text, parameters and duration.
 3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = -42` get the same fingerprint. The format is versioned (`fingerprint_version` in reports) and frozen: a change that alters fingerprints bumps the version, and `diff` refuses to compare across versions instead of reporting everything as new.
 4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too; it also survives pauses of up to 10 s while each new value keeps coming from the same parent column, so loops that do work between queries are caught. A `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one.
-5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
-6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
+5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. Without lineage, `after:` falls back to the statement that ran on the connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), and no "parent proven" line is printed.
+6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE)` (parameterised queries: `GENERIC_PLAN` on PostgreSQL 16+, `PREPARE` with a forced generic plan on 12-15; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter, or a `lower(col)`/`upper(col)` filter, on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
-Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0), so n1scan belongs in development and CI, not in front of production traffic.
+Overhead, measured with `pgbench -S` on a Windows laptop with server and proxy on the same machine ([details](bench/overhead/README.md)): +35 to +54 µs per query for one client, zero failed transactions in simple, extended and prepared modes; a query over a real network takes 1-5 ms. With 16 busy clients latency through the proxy roughly doubles (as it did in v0.1.0). A profile shows why: a build that forwards bytes with no analysis at all costs the same, more than half the CPU goes to socket writes, and n1scan's own analysis is about 5%. n1scan belongs in development and CI, not in front of production traffic.
 
 ## Tested clients
 

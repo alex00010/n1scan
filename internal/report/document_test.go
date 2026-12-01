@@ -126,3 +126,15 @@ func TestMarkdown(t *testing.T) {
 		t.Errorf("diff markdown:\n%s", b.String())
 	}
 }
+
+func TestLineageText(t *testing.T) {
+	if s := LineageText(&event.Lineage{Param: 1, Column: "id", Matched: 3, Of: 3, InOrder: true}); s != `parent proven: 3/3 values of $1 came from its column "id", in row order` {
+		t.Error(s)
+	}
+	if s := LineageText(&event.Lineage{Param: 2, Column: "column 1", Matched: 4, Of: 5}); s != "parent proven: 4/5 values of $2 came from its 1st column" {
+		t.Error(s)
+	}
+	if ordinal("12") != "12th" || ordinal("2") != "2nd" || ordinal("23") != "23rd" {
+		t.Error("ordinal")
+	}
+}

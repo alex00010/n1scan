@@ -320,7 +320,26 @@ func LineageText(l *event.Lineage) string {
 	if l.InOrder {
 		order = ", in row order"
 	}
-	return fmt.Sprintf("parent proven: %d/%d values of $%d came from its column %q%s", l.Matched, l.Of, l.Param, l.Column, order)
+	col := fmt.Sprintf("its column %q", l.Column)
+	if strings.HasPrefix(l.Column, "column ") {
+		// the client never asked for column names (cached prepared statement)
+		col = "its " + ordinal(l.Column[len("column "):]) + " column"
+	}
+	return fmt.Sprintf("parent proven: %d/%d values of $%d came from %s%s", l.Matched, l.Of, l.Param, col, order)
+}
+
+func ordinal(n string) string {
+	switch {
+	case strings.HasSuffix(n, "11"), strings.HasSuffix(n, "12"), strings.HasSuffix(n, "13"):
+		return n + "th"
+	case strings.HasSuffix(n, "1"):
+		return n + "st"
+	case strings.HasSuffix(n, "2"):
+		return n + "nd"
+	case strings.HasSuffix(n, "3"):
+		return n + "rd"
+	}
+	return n + "th"
 }
 
 // Label returns the display name and ANSI colour of a finding kind.

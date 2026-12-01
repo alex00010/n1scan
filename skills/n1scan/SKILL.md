@@ -15,7 +15,12 @@ results are stable across runs. Values are redacted in all output.
 ## Install
 
 Use whichever works: `npx n1scan`, `uvx n1scan`, `go install github.com/alex00010/n1scan/cmd/n1scan@latest`,
-or a binary from https://github.com/alex00010/n1scan/releases.
+or a binary from https://github.com/alex00010/n1scan/releases. `n1scan demo` shows
+what a finding looks like without any database.
+
+If the `n1scan_scan` and `n1scan_diff` MCP tools are available (plugin or
+`n1scan mcp`), use them for steps 2, 5 and 6; they run the same commands and
+return the report paths and the verdict.
 
 ## Protocol
 
@@ -58,7 +63,7 @@ or a binary from https://github.com/alex00010/n1scan/releases.
 ## CI
 
 ```yaml
-- uses: alex00010/n1scan@v0.3.0
+- uses: alex00010/n1scan@v0.4.0
   with:
     command: npm test
     baseline: n1scan.baseline.json   # created on first run; commit it
