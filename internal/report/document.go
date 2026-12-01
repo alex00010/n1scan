@@ -25,18 +25,48 @@ const maxStatements = 500
 // Document is the versioned report written by --report and read by diff and
 // --baseline. Fields are only ever added within one schema version.
 type Document struct {
-	Schema             string      `json:"schema"`
-	ToolVersion        string      `json:"tool_version"`
-	FingerprintVersion int         `json:"fingerprint_version"`
-	Command            string      `json:"command,omitempty"`
-	ExitCode           *int        `json:"exit_code,omitempty"`
-	Redacted           bool        `json:"redacted"`
-	Started            time.Time   `json:"started"`
-	ElapsedMS          float64     `json:"elapsed_ms"`
-	Queries            int64       `json:"queries"`
-	Connections        int64       `json:"connections"`
-	Findings           []Finding   `json:"findings"`
-	Statements         []Statement `json:"statements,omitempty"`
+	Schema             string         `json:"schema"`
+	ToolVersion        string         `json:"tool_version"`
+	FingerprintVersion int            `json:"fingerprint_version"`
+	Command            string         `json:"command,omitempty"`
+	ExitCode           *int           `json:"exit_code,omitempty"`
+	Redacted           bool           `json:"redacted"`
+	Started            time.Time      `json:"started"`
+	ElapsedMS          float64        `json:"elapsed_ms"`
+	Queries            int64          `json:"queries"`
+	Connections        int64          `json:"connections"`
+	Findings           []Finding      `json:"findings"`
+	UniqueQueries      int            `json:"unique_queries"`
+	Statements         []Statement    `json:"statements,omitempty"`
+	Routes             []RouteCount   `json:"routes,omitempty"`
+	Budgets            []BudgetResult `json:"budgets,omitempty"`
+}
+
+// RouteCount counts the statements tagged with one route.
+type RouteCount struct {
+	Route   string `json:"route"`
+	Queries int    `json:"queries"`
+}
+
+// BudgetResult is one limit of .n1scan.yaml checked against the run.
+type BudgetResult struct {
+	Budget string `json:"budget"`
+	Index  int    `json:"index"` // position in the file, 1-based
+	Metric string `json:"metric"`
+	Limit  int    `json:"limit"`
+	Actual int    `json:"actual"`
+	OK     bool   `json:"ok"`
+}
+
+// BudgetFailures returns the exceeded limits.
+func (d *Document) BudgetFailures() []BudgetResult {
+	var out []BudgetResult
+	for _, b := range d.Budgets {
+		if !b.OK {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // Finding is one fingerprint flagged during the run.
@@ -105,6 +135,11 @@ func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
 		})
 	}
 	st := s.Shapes()
+	d.UniqueQueries = len(st)
+	d.Routes = s.Routes()
+	if len(d.Routes) > maxStatements {
+		d.Routes = d.Routes[:maxStatements]
+	}
 	if len(st) > maxStatements {
 		st = st[:maxStatements]
 	}
@@ -384,8 +419,23 @@ func mdDetails(w io.Writer, fs []*Finding) {
 	fmt.Fprint(w, "</details>\n")
 }
 
+func mdBudgets(w io.Writer, d *Document) {
+	bad := d.BudgetFailures()
+	if len(bad) == 0 {
+		if len(d.Budgets) > 0 {
+			fmt.Fprintf(w, "\nQuery budgets: all %d limits met.\n", len(d.Budgets))
+		}
+		return
+	}
+	fmt.Fprintf(w, "\n**Query budget exceeded** (`.n1scan.yaml`):\n\n| Budget | Limit | Allowed | Actual |\n|---|---|---:|---:|\n")
+	for _, b := range bad {
+		fmt.Fprintf(w, "| %s | `%s` | %d | %d |\n", strings.ReplaceAll(b.Budget, "|", "\\|"), b.Metric, b.Limit, b.Actual)
+	}
+}
+
 // WriteMarkdown renders a single run as a PR comment / step summary.
 func WriteMarkdown(w io.Writer, d *Document) {
+	defer mdBudgets(w, d)
 	fmt.Fprintln(w, Marker)
 	n := d.Count(event.KindNPlusOne)
 	switch {

@@ -175,7 +175,7 @@ func (a *App) onQuery(q event.Query) {
 			q.Err = fingerprint.RedactMessage(q.Err)
 		}
 	}
-	a.Summary.AddQuery(q.Fingerprint)
+	a.Summary.AddQuery(q.Fingerprint, fingerprint.Route(q.Tags))
 	for _, s := range a.sinks {
 		s.Query(q)
 	}

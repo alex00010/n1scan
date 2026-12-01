@@ -14,9 +14,9 @@ import (
 func summaryWith(fs ...event.Finding) *Summary {
 	s := NewSummary()
 	for i := 0; i < 60; i++ {
-		s.AddQuery("select * from posts where author_id = ?")
+		s.AddQuery("select * from posts where author_id = ?", "")
 	}
-	s.AddQuery("select * from authors")
+	s.AddQuery("select * from authors", "")
 	for _, f := range fs {
 		s.AddFinding(f)
 	}

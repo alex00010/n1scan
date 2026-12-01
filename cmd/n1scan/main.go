@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/app"
+	"github.com/alex00010/n1scan/internal/config"
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/report"
 	"github.com/alex00010/n1scan/internal/tui"
@@ -69,7 +70,8 @@ type flags struct {
 	logMode, ci, allowRemote, noColor                 bool
 	showValues, updateBaseline, all                   bool
 	ignore, reports                                   stringList
-	baseline, failOn, failKinds                       string
+	baseline, failOn, failKinds, configPath           string
+	cfg                                               *config.Config
 	allowGrowth                                       float64
 }
 
@@ -95,6 +97,7 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.BoolVar(&f.noColor, "no-color", false, "disable colours")
 	fs.BoolVar(&f.showValues, "show-values", false, "print literal values and query parameters (hidden by default)")
 	fs.Var(&f.reports, "report", "write a report to FILE when done: .md for Markdown, otherwise JSON (repeatable)")
+	fs.StringVar(&f.configPath, "config", "", "query budgets file (default: .n1scan.yaml when it exists)")
 	fs.StringVar(&f.baseline, "baseline", "", "compare with this report; with --ci only findings missing from it fail")
 	fs.BoolVar(&f.updateBaseline, "update-baseline", false, "write the --baseline file from this run instead of comparing")
 	addGateFlags(fs, &f.failOn, &f.failKinds, &f.allowGrowth)

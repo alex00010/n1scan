@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased (v0.3.0)
+## v0.3.0 (2026-12-01)
+
+Detector v2: n1scan proves which query a loop iterates over, and uses that
+proof to stop guessing.
 
 ### Added
 - Lineage: n1scan hashes the first rows of every result and proves which
@@ -13,6 +16,14 @@
 - sqlcommenter and Rails query-log tags: findings carry `route` and `source`
   (file:line), and with a W3C `traceparent` repetitions are grouped per
   request instead of per connection.
+- Query budgets in `.n1scan.yaml` (or `--config`): `max_queries`,
+  `max_unique_queries`, `max_n1` and `max_burst`, for the whole run or per
+  route; reported in the summary and PR comment, enforced with `--ci`.
+  Unknown keys are rejected.
+- Index suggestions on PostgreSQL 12-15 for parameterised queries (`PREPARE`
+  with `plan_cache_mode = force_generic_plan`, then `EXPLAIN EXECUTE`), and
+  expression indexes for `lower(col)` / `upper(col)` filters. Suggestions
+  mention the extra write cost.
 - `eval/`: 20 scenarios with a known answer, run in CI with a precision and
   recall gate. Current: precision 1.00, recall 1.00.
 

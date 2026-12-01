@@ -13,19 +13,21 @@ n1scan is a small local proxy. Point your app at it instead of at Postgres; it f
 
 ```text
 $ n1scan run -- npm run demo
-N+1 01:55:25 conn 1: same query 5+ times in 42.2ms
+N+1 03:56:27 conn 1: same query 5+ times in 50.0ms
     SELECT COUNT(*) AS "_count$_all" FROM (SELECT "public"."posts"."id" FROM "public"."posts" WHERE "public"."posts"."author_id" = $1 OFFSET $2) AS "sub"
     after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+    parent proven: 5/5 values of $1 came from its column "id", in row order
     values: 5 distinct so far (hidden; --show-values prints them)
     index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
-    sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition
-slow: 50 authors in 749 ms
+    sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition; the index also adds a little work to every write on the table
+slow: 50 authors in 738 ms
 
-n1scan summary: 51 queries on 1 connection in 1.44s
+n1scan summary: 51 queries on 1 connection in 2.40s
 
-  1. N+1  50 executions in 1 burst(s), largest 50, 329.0ms spent
+  1. N+1  50 executions in 1 burst(s), largest 50, 412.6ms spent
      select count(*) as "_count$_all" from (select "public"."posts"."id" from "public"."posts" where "public"."posts"."author_id" = ? offset ?) as "sub"
      after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+     parent proven: 50/50 values of $1 came from its column "id", in row order
      index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
 ```
 
@@ -90,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.2.1
+      - uses: alex00010/n1scan@v0.3.0
         with:
           command: npm test
           baseline: n1scan.baseline.json
@@ -112,6 +114,31 @@ n1scan run --ci --baseline n1scan.baseline.json --report n1scan.md -- npm test
 Exit status: `0` clean; `1` an N+1 was found (with `--baseline`, one that is not in the baseline); `2` bad usage, or with `--ci` the command never connected through n1scan, so nothing was measured. If the command itself fails, its own exit status is returned unchanged.
 
 Findings have a stable `id` derived from the normalised query, so a baseline survives reruns, data changes and refactors that do not change the SQL. `--fail-on worse` also fails when a known N+1's largest burst grows by more than `--allow-growth` percent (default 20). Only `n+1` findings fail by default; `--fail-kinds n+1,batchable` adds write loops.
+
+### Query budgets a coding agent cannot quietly raise
+
+Query-count assertions in tests (`assertNumQueries(4)`) live next to the code, so a change, or a coding agent trying to get CI green, can bump the number in the same commit. Put the limits in `.n1scan.yaml` at the repository root instead, and protect that file with CODEOWNERS:
+
+```yaml
+# .n1scan.yaml
+mode: fail            # or warn
+budgets:
+  - name: whole test suite
+    max_queries: 2000
+    max_unique_queries: 300
+    max_n1: 0
+  - route: GET /api/orders      # needs sqlcommenter / query-log tags
+    max_queries: 40
+    max_burst: 3
+```
+
+```text
+# .github/CODEOWNERS
+/.n1scan.yaml           @your-team
+/n1scan.baseline.json   @your-team
+```
+
+n1scan reads `.n1scan.yaml` when it exists (or `--config FILE`), reports every limit in the summary and the PR comment, and with `--ci` fails when one is exceeded. Unknown keys are an error, so a typo never disables a budget. A useful pattern: seed 50-100 rows in an integration test and set a flat limit, which catches anything that grows with the number of rows without breaking on one extra constant query.
 
 ### Verify a fix (you or your coding agent)
 
@@ -181,6 +208,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `--fail-on` | `new` | with a baseline: `new`, `worse` (new or grown) or `any` |
 | `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate` |
 | `--allow-growth` | `20` | percent a known finding's largest burst may grow before it is `worse` |
+| `--config FILE` | `.n1scan.yaml` if present | query budgets (see above) |
 
 ## How it works
 
@@ -221,8 +249,8 @@ sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and 
 - PostgreSQL only (MySQL is a wanted contribution).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
-- Index suggestions only cover sequential scans with simple column filters; expressions such as `lower(email) = $1` are skipped.
-- Parameterised queries are explained with `GENERIC_PLAN`, which needs PostgreSQL 16 or newer.
+- Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.
+- Parameterised queries are explained with `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+, and with `PREPARE` plus a forced generic plan on PostgreSQL 12-15.
 - Loops spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
 - Without lineage (the parent's rows never crossed the wire, for example ids from a cache), detection falls back to timing and repetition: a loop that pauses longer than `--gap` is then missed, and a loop spread over a pool in parallel is reported as `parallel`.
 - Lineage compares values, not meaning: a loop over small consecutive integers can match an unrelated result that holds the same integers.
