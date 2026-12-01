@@ -241,6 +241,7 @@ func (t *tracker) finishLocked(it item, extended bool) {
 		User:        t.user,
 		SQL:         it.sql,
 		Fingerprint: fp.Fingerprint,
+		RedactedSQL: fp.Redacted,
 		Params:      it.params,
 		ValuesKey:   it.vkey,
 		Extended:    extended,
