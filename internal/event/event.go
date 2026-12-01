@@ -2,7 +2,11 @@
 // the outputs.
 package event
 
-import "time"
+import (
+	"time"
+
+	"github.com/alex00010/n1scan/internal/lineage"
+)
 
 // Query is one completed statement execution seen on the wire.
 type Query struct {
@@ -21,6 +25,10 @@ type Query struct {
 	Duration    time.Duration `json:"duration_ns"`
 	Tag         string        `json:"tag,omitempty"`
 	Err         string        `json:"error,omitempty"`
+	// ParamHashes are salted hashes of the parameter (or literal) values,
+	// Sample the hashed first rows of the result; both feed lineage.
+	ParamHashes []uint64        `json:"-"`
+	Sample      *lineage.Sample `json:"-"`
 }
 
 // Kind of a Finding.
@@ -28,6 +36,12 @@ const (
 	KindNPlusOne  = "n+1"       // same read shape, different values, in a burst
 	KindDuplicate = "duplicate" // same shape and same values, in a burst
 	KindBatchable = "batchable" // INSERT/UPDATE/DELETE/MERGE once per row, in a burst
+	// KindParallel: the same lookup from independent, overlapping requests on
+	// several connections, with no query on the wire that its values came from.
+	KindParallel = "parallel"
+	// KindPagination: each execution's parameter came out of the previous
+	// execution's rows (keyset pagination, cursor walks).
+	KindPagination = "pagination"
 )
 
 // Finding is a burst of repeated statements reported by the detector.
@@ -49,7 +63,18 @@ type Finding struct {
 	First       time.Time     `json:"first"`
 	Last        time.Time     `json:"last"`
 	Final       bool          `json:"final"` // burst is over, numbers won't change
+	Lineage     *Lineage      `json:"lineage,omitempty"`
 	Suggestion  *Suggestion   `json:"suggestion,omitempty"`
+}
+
+// Lineage is evidence that the loop's parameter values came out of the
+// parent query's result.
+type Lineage struct {
+	Param   int    `json:"param"`  // 1-based position of the parameter ($1)
+	Column  string `json:"column"` // column of the parent result
+	Matched int    `json:"matched"`
+	Of      int    `json:"of"`
+	InOrder bool   `json:"in_row_order"`
 }
 
 // Suggestion is an index suggestion derived from EXPLAIN.

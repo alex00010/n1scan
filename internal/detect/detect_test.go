@@ -2,11 +2,13 @@ package detect
 
 import (
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/fingerprint"
+	"github.com/alex00010/n1scan/internal/lineage"
 )
 
 type rec struct{ fs []event.Finding }
@@ -210,5 +212,130 @@ func TestSlowStatementsStayInOneBurst(t *testing.T) {
 	d.Flush()
 	if len(r.fs) != 2 || r.fs[1].Count != 6 {
 		t.Fatalf("want one burst of 6 slow statements, got %+v", r.fs)
+	}
+}
+
+func TestLineageChoosesParent(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	parent := q(1, "SELECT id FROM authors ORDER BY id", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 10; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	// an unrelated statement runs between the parent and the loop
+	d.Observe(q(1, "SELECT now()", 0, t0.Add(time.Millisecond)))
+	for i := 1; i <= 10; i++ {
+		c := q(1, "SELECT * FROM posts WHERE author_id = $1", uint64(i), t0.Add(time.Duration(i+1)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i))}
+		d.Observe(c)
+	}
+	d.Flush()
+	last := r.fs[len(r.fs)-1]
+	if last.ParentSQL != parent.SQL || last.Lineage == nil || last.Lineage.Matched != 10 || !last.Lineage.InOrder || last.Lineage.Column != "id" {
+		t.Fatalf("parent %q lineage %+v", last.ParentSQL, last.Lineage)
+	}
+}
+
+func TestLineageAcrossConnections(t *testing.T) {
+	r := &rec{}
+	d := New(Config{Scope: ScopeGlobal}, r.add)
+	parent := q(7, "SELECT id FROM authors", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 8; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	for i := 1; i <= 8; i++ {
+		c := q(int64(i%3), "SELECT * FROM posts WHERE author_id = $1", uint64(i), t0.Add(time.Duration(i)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i))}
+		d.Observe(c)
+	}
+	d.Flush()
+	last := r.fs[len(r.fs)-1]
+	if last.ParentSQL != parent.SQL || last.Lineage == nil || last.Lineage.Matched != 8 {
+		t.Fatalf("parent %q lineage %+v", last.ParentSQL, last.Lineage)
+	}
+}
+
+func TestParallelIndependentLookupsAreNotNPlusOne(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	// two connections run the same lookup at the same time, values from nowhere
+	for i := 0; i < 10; i++ {
+		at := t0.Add(time.Duration(i) * 2 * time.Millisecond)
+		for conn := int64(1); conn <= 2; conn++ {
+			c := q(conn, "SELECT * FROM posts WHERE id = $1", uint64(int(conn)*100+i), at)
+			c.Duration = 3 * time.Millisecond
+			c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(int(conn)*100 + i))}
+			d.Observe(c)
+		}
+	}
+	d.Flush()
+	if len(r.fs) != 0 {
+		t.Fatalf("parallel lookups reported: %+v", r.fs)
+	}
+	all := &rec{}
+	d = New(Config{All: true}, all.add)
+	for i := 0; i < 10; i++ {
+		at := t0.Add(time.Duration(i) * 2 * time.Millisecond)
+		for conn := int64(1); conn <= 2; conn++ {
+			c := q(conn, "SELECT * FROM posts WHERE id = $1", uint64(int(conn)*100+i), at)
+			c.Duration = 3 * time.Millisecond
+			d.Observe(c)
+		}
+	}
+	d.Flush()
+	if len(all.fs) == 0 || all.fs[len(all.fs)-1].Kind != event.KindParallel {
+		t.Fatalf("with All: %+v", all.fs)
+	}
+}
+
+func TestPaginationIsNotNPlusOne(t *testing.T) {
+	r := &rec{}
+	d := New(Config{All: true}, r.add)
+	last := 0
+	for page := 0; page < 8; page++ {
+		c := q(1, "SELECT id FROM posts WHERE id > $1 ORDER BY id LIMIT 3", uint64(page), t0.Add(time.Duration(page)*time.Millisecond))
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(last))}
+		c.Sample = &lineage.Sample{}
+		for j := 1; j <= 3; j++ {
+			c.Sample.AddRow([][]byte{[]byte(strconv.Itoa(last + j))})
+		}
+		last += 3
+		d.Observe(c)
+	}
+	d.Flush()
+	if len(r.fs) == 0 || r.fs[len(r.fs)-1].Kind != event.KindPagination {
+		t.Fatalf("got %+v", r.fs)
+	}
+}
+
+func TestPausedLoopContinuesByLineage(t *testing.T) {
+	r := &rec{}
+	d := New(Config{Gap: 100 * time.Millisecond}, r.add)
+	parent := q(1, "SELECT id FROM authors", 0, t0)
+	parent.Sample = &lineage.Sample{Names: []string{"id"}}
+	for i := 1; i <= 8; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	at := t0
+	for i := 1; i <= 8; i++ {
+		at = at.Add(300 * time.Millisecond) // work between iterations, longer than the gap
+		c := q(1, "SELECT * FROM posts WHERE author_id = $1", uint64(i), at)
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i))}
+		d.Observe(c)
+		d.Sweep(at.Add(200 * time.Millisecond))
+	}
+	// an unrelated value after a pause does not join the loop
+	stray := q(1, "SELECT * FROM posts WHERE author_id = $1", 999, at.Add(400*time.Millisecond))
+	stray.ParamHashes = []uint64{lineage.HashString("999")}
+	d.Observe(stray)
+	d.Flush()
+	last := r.fs[len(r.fs)-1]
+	if last.Count != 8 || last.Lineage == nil || last.Kind != event.KindNPlusOne {
+		t.Fatalf("paced loop: %+v", last)
 	}
 }

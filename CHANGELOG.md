@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (v0.3.0)
+
+### Added
+- Lineage: n1scan hashes the first rows of every result and proves which
+  query a loop iterates over (`parent proven: 20/20 values of $1 came from
+  its column "id", in row order`), also across the connections of a pool.
+  Reported as `lineage` in JSON and reports.
+- Kinds `parallel` (independent overlapping requests with no parent) and
+  `pagination` (each value from the previous page), not N+1s; shown with
+  `--all`.
+- `eval/`: 18 scenarios with a known answer, run in CI with a precision and
+  recall gate. Current: precision 1.00, recall 1.00.
+
+### Fixed
+- Loops that pause between iterations (longer than `--gap`) are detected
+  when each value keeps coming from the same parent column.
+- 60 independent lookups on a pool are no longer reported as an N+1.
+
 ## v0.2.1 (2026-12-01)
 
 ### Fixed

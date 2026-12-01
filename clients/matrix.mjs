@@ -108,7 +108,8 @@ for (const c of clients) {
           if (!ddl || !/posts \(author_id\)/.test(ddl)) problems.push(`no index suggestion (got ${JSON.stringify(posts.suggestion)})`);
           // the "1" of the N+1 is the authors query (psql sends only the loop body)
           if (c.name !== "psql" && !/from\s+"?(public"?\.)?"?authors/i.test(posts.parent_sql || "")) problems.push(`parent query not found (got ${JSON.stringify(posts.parent_sql)})`);
-          note = `${posts.executions}× ${ddl || ""}`;
+          const lin = posts.lineage ? `lineage ${posts.lineage.matched}/${posts.lineage.of} (${posts.lineage.column})` : "no lineage";
+          note = `${posts.executions}× ${ddl || ""} · ${lin}`;
         }
         if (hits.length > 1) problems.push(`extra findings: ${hits.map((h) => h.fingerprint).join(" | ")}`);
       } else if (hits.length) problems.push(`false positive: ${hits.map((h) => h.fingerprint).join(" | ")}`);

@@ -29,7 +29,7 @@ n1scan summary: 51 queries on 1 connection in 1.44s
      index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
 ```
 
-`after:` is the statement that ran on the same connection just before the loop started, usually the "1" of the N+1: the query whose rows your code iterates over. It is the quickest way to find the loop in your code.
+`after:` is the "1" of the N+1: the query whose rows your code iterates over. n1scan keeps salted hashes of the first rows each query returns and checks whether the loop's parameters came out of them, so when it can, it proves the link instead of guessing: `parent proven: 50/50 values of $1 came from its column "id", in row order`. That also works when the parent ran on another connection of a pool.
 
 That is real output from the [Prisma example](examples/prisma-blog): a loop of `prisma.post.count()` calls that looks harmless in code. The fixed version (`include: { _count: … }`) is one query, and `n1scan diff` confirms it:
 
@@ -139,7 +139,13 @@ The live screen shows findings (worst first), the selected finding's index sugge
 |---|---|---|
 | `n+1` | one read query shape, run `--threshold` times in a burst with different values | yes |
 | `batchable` | one INSERT/UPDATE/DELETE per row in a loop: use a multi-row INSERT, `unnest` or `COPY` | no |
-| `duplicate` | the same query with the same values, again and again (only with `--duplicates`) | no |
+| `duplicate` | the same query with the same values, again and again (only with `--duplicates` or `--all`) | no |
+| `parallel` | the same lookup from independent requests overlapping on several connections, with no parent query its values came from (only with `--all`) | no |
+| `pagination` | each execution's value came from the previous execution's rows, as in keyset pagination (only with `--all`) | no |
+
+### Detection quality
+
+[`eval/`](eval/RESULTS.md) holds 18 query patterns with a known answer (classic loops, nested and pooled loops, paced and slow loops, batched fixes, independent parallel requests, pagination, test transactions, health checks) and runs them through n1scan against PostgreSQL in CI. Current result: precision 1.00, recall 1.00, parent proven in 7 of 7 loops that have one. The scenarios were written by the project, so treat this as a regression gate rather than an independent benchmark; a false positive or a miss you hit is welcome as a new scenario.
 
 ### Options
 
@@ -153,6 +159,7 @@ The live screen shows findings (worst first), the selected finding's index sugge
 | `--gap` | `200ms` | longest pause between repetitions in one burst |
 | `--scope` | `conn` | group per connection, or `global` (catches N+1 spread over a pool) |
 | `--duplicates` | off | also report identical queries repeated with identical values |
+| `--all` | off | also report duplicate, parallel and pagination patterns (they never fail `--ci`) |
 | `--ignore` | | regexp on the normalised query; repeatable |
 | `--min-rows` | `1000` | only suggest indexes on tables at least this big |
 | `--no-explain` | off | never run EXPLAIN |
@@ -171,8 +178,9 @@ The live screen shows findings (worst first), the selected finding's index sugge
 1. **Proxy.** n1scan answers the client's SSL request with "no", so local clients talk plain text to it, and opens its own connection to the server (with TLS if the server wants it). Every message is forwarded unchanged; decoding happens on a copy. If decoding ever fails, the connection falls back to raw byte copying: n1scan should never be the reason a query fails.
 2. **Protocol tracking.** Simple queries (`Q`, split at top-level semicolons) and the extended protocol (`Parse`/`Bind`/`Execute`/`Sync`, including pipelining and errors in the middle of a pipeline) are matched with the server's `CommandComplete`/`ErrorResponse`/`ReadyForQuery` to get each statement's text, parameters and duration.
 3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = -42` get the same fingerprint. The format is versioned (`fingerprint_version` in reports) and frozen: a change that alters fingerprints bumps the version, and `diff` refuses to compare across versions instead of reporting everything as new.
-4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too, and a `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
-5. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
+4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too; it also survives pauses of up to 10 s while each new value keeps coming from the same parent column, so loops that do work between queries are caught. A `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one.
+5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
+6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
 Overhead measured with `pgbench -S` on a Windows laptop, server and proxy on the same machine: about +30 µs per query for one client (0.035 → 0.067 ms), zero failed transactions in simple, extended and prepared modes. Most of that is the extra loopback hop; a query over a real network takes 1-5 ms.
 
@@ -207,7 +215,8 @@ sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and 
 - Index suggestions only cover sequential scans with simple column filters; expressions such as `lower(email) = $1` are skipped.
 - Parameterised queries are explained with `GENERIC_PLAN`, which needs PostgreSQL 16 or newer.
 - Loops spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
-- Detection is by timing and repetition. Independent lookups running in parallel can look like an N+1, and a loop that pauses longer than `--gap` between iterations is missed ([benchmark](bench/vs-sql-tap/README.md)).
+- Without lineage (the parent's rows never crossed the wire, for example ids from a cache), detection falls back to timing and repetition: a loop that pauses longer than `--gap` is then missed, and a loop spread over a pool in parallel is reported as `parallel`.
+- Lineage compares values, not meaning: a loop over small consecutive integers can match an unrelated result that holds the same integers.
 - Redaction hides string, number and dollar-quoted literals, bound parameters and quoted parts of server errors. Identifiers and comments (such as sqlcommenter tags) are kept.
 
 ## Security

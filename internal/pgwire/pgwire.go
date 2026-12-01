@@ -314,3 +314,50 @@ func BindNames(body []byte) (portal, statement string) {
 	s, _, _ := cstring(rest)
 	return p, s
 }
+
+// DataRowCells calls fn with each cell of a DataRow ('D') body, up to max
+// cells (nil for NULL). The slices alias body. It stops at the first
+// malformed length and reports whether the row was well formed.
+func DataRowCells(body []byte, max int, fn func(i int, cell []byte)) bool {
+	if len(body) < 2 {
+		return false
+	}
+	n := int(binary.BigEndian.Uint16(body))
+	body = body[2:]
+	for i := 0; i < n && i < max; i++ {
+		if len(body) < 4 {
+			return false
+		}
+		l := int32(binary.BigEndian.Uint32(body))
+		body = body[4:]
+		if l < 0 {
+			fn(i, nil)
+			continue
+		}
+		if int(l) > len(body) {
+			return false
+		}
+		fn(i, body[:l])
+		body = body[l:]
+	}
+	return true
+}
+
+// RowDescriptionNames returns the column names of a RowDescription ('T') body.
+func RowDescriptionNames(body []byte) []string {
+	if len(body) < 2 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(body))
+	body = body[2:]
+	var out []string
+	for i := 0; i < n; i++ {
+		name, rest, ok := cstring(body)
+		if !ok || len(rest) < 18 {
+			return out
+		}
+		out = append(out, name)
+		body = rest[18:]
+	}
+	return out
+}

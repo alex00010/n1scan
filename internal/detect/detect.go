@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/event"
+	"github.com/alex00010/n1scan/internal/lineage"
 )
 
 // Scope decides which executions can belong to the same burst.
@@ -26,6 +27,8 @@ type Config struct {
 	Ignore    []*regexp.Regexp
 	// Duplicates also reports bursts where every execution has identical values.
 	Duplicates bool
+	// All also reports duplicate, parallel and pagination bursts.
+	All bool
 	// Busy, when set, reports whether a connection has a statement in flight.
 	// A burst is not closed by Sweep while its connection is busy, so loops of
 	// slow statements (each longer than Gap) are still seen as one burst.
@@ -38,12 +41,22 @@ type key struct {
 }
 
 type burst struct {
-	f        event.Finding
-	values   map[uint64]struct{}
-	lastEnd  time.Time
-	lastConn int64
-	reported bool
-	before   []recentQ // statements seen on the connection before the burst began
+	f          event.Finding
+	values     map[uint64]struct{}
+	lastEnd    time.Time
+	lastConn   int64
+	reported   bool
+	params     lineage.Values // distinct parameter values, for lineage
+	lineageCol string
+	// cand is the result the loop's first values came from; later executions
+	// whose values are in the same column continue the burst after a pause
+	cand               *lineage.Sample
+	candParam, candCol int
+	concurrent         bool            // overlapped the same query on another connection
+	prevSample         *lineage.Sample // rows of the previous execution
+	chained            int             // executions whose values came from the previous one's rows
+	lastCheck          int             // count at the last lineage computation
+	before             []recentQ       // statements seen on the connection before the burst began
 }
 
 // Detector is safe for concurrent use.
@@ -54,12 +67,34 @@ type Detector struct {
 	mu     sync.Mutex
 	bursts map[key]*burst
 	recent map[int64][]recentQ // last statements per connection, newest last
+	pool   []recentQ           // last row-bearing statements on any connection, newest last
+	active map[string][]span   // last executions per fingerprint, any connection
 	nextID int64
 }
 
-type recentQ struct{ fp, sql string }
+type span struct {
+	conn       int64
+	start, end time.Time
+}
+
+// activeKeep is how many executions per fingerprint are kept to detect
+// overlap between connections.
+const activeKeep = 16
+
+// lineageGap is the longest pause a loop may make between iterations when
+// its values keep coming from the same parent column.
+const lineageGap = 10 * time.Second
+
+type recentQ struct {
+	fp, sql string
+	sample  *lineage.Sample
+}
 
 const recentKeep = 8
+
+// poolKeep is how many results from any connection are kept, so that a loop
+// spread over a connection pool can still be traced to its parent.
+const poolKeep = 32
 
 // New returns a detector that calls notify when a burst crosses the threshold
 // (Final=false) and again when it ends (Final=true).
@@ -73,7 +108,7 @@ func New(cfg Config, notify func(event.Finding)) *Detector {
 	if cfg.Scope == "" {
 		cfg.Scope = ScopeConn
 	}
-	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}, recent: map[int64][]recentQ{}}
+	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}, recent: map[int64][]recentQ{}, active: map[string][]span{}}
 }
 
 var skipFirstWord = map[string]bool{
@@ -127,7 +162,7 @@ func (d *Detector) Observe(q event.Query) {
 	d.mu.Lock()
 	var out []event.Finding
 	b := d.bursts[k]
-	if b != nil && q.Start.Sub(b.lastEnd) > d.cfg.Gap {
+	if b != nil && q.Start.Sub(b.lastEnd) > d.cfg.Gap && !d.continues(b, q) {
 		if f, ok := d.closeLocked(k, b); ok {
 			out = append(out, f)
 		}
@@ -147,7 +182,18 @@ func (d *Detector) Observe(q event.Query) {
 		b.before = append([]recentQ(nil), d.recent[q.ConnID]...)
 		d.bursts[k] = b
 	}
+	if d.overlaps(q, end) {
+		b.concurrent = true
+	}
+	if b.prevSample != nil && b.prevSample.HasAny(q.ParamHashes) {
+		b.chained++
+	}
+	b.prevSample = q.Sample
+	if b.cand == nil {
+		d.findCandidate(b, q.ParamHashes)
+	}
 	d.remember(q)
+	b.params.Add(q.ParamHashes)
 	b.f.Count++
 	b.f.LastSQL = q.SQL
 	b.f.LastParams = q.Params
@@ -162,12 +208,15 @@ func (d *Detector) Observe(q event.Query) {
 		b.lastEnd = end
 	}
 	b.lastConn = q.ConnID
-	if !b.reported && b.f.Count >= d.cfg.Threshold {
-		b.f.Kind = kindOf(b.f.Fingerprint, b.f.Distinct)
-		if b.f.Kind != event.KindDuplicate || d.cfg.Duplicates {
+	if !b.reported && b.f.Count >= d.cfg.Threshold && (b.lastCheck == 0 || b.f.Count >= 2*b.lastCheck) {
+		// lineage is checked at the threshold and again each time the burst
+		// doubles, so an unreported burst does not cost a search per query
+		b.lastCheck = b.f.Count
+		b.f.ParentSQL, b.f.Lineage = d.parentLocked(b, q.ConnID)
+		b.f.Kind = d.kindLocked(b)
+		if d.reportable(b.f.Kind) {
 			d.nextID++
 			b.f.ID = d.nextID
-			b.f.ParentSQL = d.parentLocked(b, q.ConnID)
 			b.reported = true
 			out = append(out, b.f)
 		}
@@ -179,7 +228,55 @@ func (d *Detector) Observe(q event.Query) {
 // parentLocked returns the statement that ran on the same connection just
 // before this burst started and is not itself part of an open burst there:
 // usually the "1" of the N+1, the query whose rows the loop iterates over.
-func (d *Detector) parentLocked(b *burst, conn int64) string {
+//
+// When an earlier result on the connection contains the loop's parameter
+// values, that statement is the parent and the evidence is returned too.
+func (d *Detector) parentLocked(b *burst, conn int64) (string, *event.Lineage) {
+	vals := b.params.Order()
+	var best lineage.Match
+	bestSQL := ""
+	for i := len(b.before) - 1; i >= 0; i-- {
+		r := b.before[i]
+		if r.sample == nil || r.fp == b.f.Fingerprint {
+			continue
+		}
+		if m, ok := r.sample.Best(vals); ok && (bestSQL == "" || betterMatch(m, best)) {
+			best, bestSQL = m, r.sql
+			best.Column = m.Column
+			b.lineageCol = r.sample.Column(m.Column)
+		}
+	}
+	if bestSQL == "" {
+		// the parent may have run on another connection of the pool
+		for i := len(d.pool) - 1; i >= 0; i-- {
+			r := d.pool[i]
+			if r.fp == b.f.Fingerprint {
+				continue
+			}
+			if m, ok := r.sample.Best(vals); ok && (bestSQL == "" || betterMatch(m, best)) {
+				best, bestSQL = m, r.sql
+				b.lineageCol = r.sample.Column(m.Column)
+			}
+		}
+	}
+	if bestSQL != "" {
+		return bestSQL, &event.Lineage{Param: best.Param + 1, Column: b.lineageCol, Matched: best.Matched, Of: best.Of, InOrder: best.InOrder}
+	}
+	return d.guessParentLocked(b, conn), nil
+}
+
+func betterMatch(a, b lineage.Match) bool {
+	// strictly better only: on a tie the more recent statement (seen first) wins
+	ra, rb := a.Matched*b.Of, b.Matched*a.Of
+	if ra != rb {
+		return ra > rb
+	}
+	return a.InOrder && !b.InOrder
+}
+
+// guessParentLocked is the fallback without lineage: the previous statement
+// on the connection that is not a sibling loop body.
+func (d *Detector) guessParentLocked(b *burst, conn int64) string {
 	for i := len(b.before) - 1; i >= 0; i-- {
 		r := b.before[i]
 		if r.fp == b.f.Fingerprint {
@@ -200,9 +297,18 @@ func (d *Detector) parentLocked(b *burst, conn int64) string {
 func (d *Detector) remember(q event.Query) {
 	rs := d.recent[q.ConnID]
 	if n := len(rs); n > 0 && rs[n-1].fp == q.Fingerprint {
+		if q.Sample != nil && rs[n-1].sample == nil {
+			rs[n-1].sample = q.Sample
+		}
 		return
 	}
-	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL})
+	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL, sample: q.Sample})
+	if q.Sample != nil {
+		d.pool = append(d.pool, rs[len(rs)-1])
+		if len(d.pool) > poolKeep {
+			d.pool = d.pool[len(d.pool)-poolKeep:]
+		}
+	}
 	if len(rs) > recentKeep {
 		rs = rs[len(rs)-recentKeep:]
 	}
@@ -224,6 +330,96 @@ func kindOf(fp string, distinct int) string {
 		return event.KindBatchable
 	}
 	return event.KindNPlusOne
+}
+
+// kindLocked classifies a burst. A read burst whose parent is proven by
+// lineage is an N+1 even when it ran in parallel (Promise.all over a pool).
+// Without lineage, a burst that overlapped the same query on other
+// connections is independent traffic (parallel), and one where each
+// execution used a value from the previous execution's rows walks pages.
+func (d *Detector) kindLocked(b *burst) string {
+	k := kindOf(b.f.Fingerprint, b.f.Distinct)
+	if k != event.KindNPlusOne || b.f.Lineage != nil {
+		return k
+	}
+	if b.f.Count >= 2 && b.chained >= b.f.Count-1 {
+		return event.KindPagination
+	}
+	if b.concurrent {
+		return event.KindParallel
+	}
+	return k
+}
+
+func (d *Detector) reportable(kind string) bool {
+	switch kind {
+	case event.KindNPlusOne, event.KindBatchable:
+		return true
+	case event.KindDuplicate:
+		return d.cfg.Duplicates || d.cfg.All
+	}
+	return d.cfg.All
+}
+
+// overlaps records an execution and reports whether it overlapped the same
+// fingerprint on another connection.
+func (d *Detector) overlaps(q event.Query, end time.Time) bool {
+	if end.Sub(q.Start) < time.Millisecond {
+		// clock granularity makes fast statements look instantaneous
+		end = q.Start.Add(time.Millisecond)
+	}
+	list := d.active[q.Fingerprint]
+	hit := false
+	for _, s := range list {
+		if s.conn != q.ConnID && s.start.Before(end) && q.Start.Before(s.end) {
+			hit = true
+			break
+		}
+	}
+	list = append(list, span{conn: q.ConnID, start: q.Start, end: end})
+	if len(list) > activeKeep {
+		list = list[len(list)-activeKeep:]
+	}
+	d.active[q.Fingerprint] = list
+	if len(d.active) > 20000 {
+		d.active = map[string][]span{} // bound memory on very varied traffic
+	}
+	return hit
+}
+
+// findCandidate remembers the most recent result (on the burst's connection
+// first, then any) whose rows contain one of the execution's values.
+func (d *Detector) findCandidate(b *burst, hashes []uint64) {
+	try := func(rs []recentQ) bool {
+		for i := len(rs) - 1; i >= 0; i-- {
+			r := rs[i]
+			if r.sample == nil || r.fp == b.f.Fingerprint {
+				continue
+			}
+			for p, h := range hashes {
+				for c := range r.sample.Cols {
+					if r.sample.Has(c, h) {
+						b.cand, b.candParam, b.candCol = r.sample, p, c
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	if !try(b.before) {
+		try(d.pool)
+	}
+}
+
+// continues reports whether q carries on a burst after a pause longer than
+// the gap: its value comes from the same parent column as the loop's first
+// values, and the pause is under lineageGap.
+func (d *Detector) continues(b *burst, q event.Query) bool {
+	if b.cand == nil || q.Start.Sub(b.lastEnd) > lineageGap || b.candParam >= len(q.ParamHashes) {
+		return false
+	}
+	return b.cand.Has(b.candCol, q.ParamHashes[b.candParam])
 }
 
 // IsWrite reports whether a fingerprint is a data-modifying statement.
@@ -263,8 +459,16 @@ func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
 		return event.Finding{}, false
 	}
 	f := b.f
-	f.Kind = kindOf(f.Fingerprint, f.Distinct)
 	f.Final = true
+	if p, l := d.parentLocked(b, b.lastConn); l != nil {
+		// more values are known now than when the burst was first reported
+		f.ParentSQL, f.Lineage = p, l
+	}
+	b.f.Lineage = f.Lineage
+	f.Kind = d.kindLocked(b)
+	if !d.reportable(f.Kind) {
+		return event.Finding{}, false
+	}
 	return f, true
 }
 
@@ -284,7 +488,7 @@ func (d *Detector) sweep(now time.Time, force bool) {
 		if !force && d.cfg.Busy != nil && quiet < maxHold && d.cfg.Busy(b.lastConn) {
 			continue
 		}
-		if force || quiet > d.cfg.Gap {
+		if force || (quiet > d.cfg.Gap && (b.cand == nil || quiet > lineageGap)) {
 			if f, ok := d.closeLocked(k, b); ok {
 				out = append(out, f)
 			}
