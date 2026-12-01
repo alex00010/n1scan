@@ -64,9 +64,10 @@ func (e *Explainer) suggestCRDB(ctx context.Context, sql string) (*event.Suggest
 		}
 	}
 	s := CRDBSuggestion(lines, e.cfg.MinRows)
-	if s != nil && s.EstRows == 0 {
-		// no statistics yet: count up to --min-rows rows of the table the
-		// recommendation is for (its name comes from CockroachDB, qualified)
+	if s != nil && s.EstRows < e.cfg.MinRows {
+		// no statistics yet, or taken before the data was loaded: count up
+		// to --min-rows rows of the table the recommendation is for (its
+		// name comes from CockroachDB, qualified)
 		if s.Table == "" || !crdbTable.MatchString(s.Table) {
 			return nil, nil
 		}
@@ -121,8 +122,8 @@ var (
 )
 
 // CRDBSuggestion turns CockroachDB's EXPLAIN text into a suggestion: its own
-// index recommendation, when the plan scans a whole table of at least
-// minRows rows.
+// index recommendation, with the row count of the full scan when the table
+// has statistics. A count under minRows is checked by the caller.
 func CRDBSuggestion(lines []string, minRows float64) *event.Suggestion {
 	var ddl string
 	var rows float64
@@ -137,8 +138,9 @@ func CRDBSuggestion(lines []string, minRows float64) *event.Suggestion {
 		}
 	}
 	// rows stays 0 when the table has no statistics yet (fresh data: the plan
-	// says "missing stats"); the caller then counts the table
-	if ddl == "" || (rows > 0 && rows < minRows) {
+	// says "missing stats"); with rows under minRows the caller counts the
+	// table, since statistics taken when it was created say it is empty
+	if ddl == "" {
 		return nil
 	}
 	s := &event.Suggestion{DDL: ddl, EstRows: rows}

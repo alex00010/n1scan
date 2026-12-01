@@ -36,8 +36,8 @@ func TestCRDBSuggestion(t *testing.T) {
 	if len(s.Columns) != 1 || s.Columns[0] != "author_id" {
 		t.Fatalf("columns %v", s.Columns)
 	}
-	if CRDBSuggestion(strings.Split(crdbPlan, "\n"), 500000) != nil {
-		t.Fatal("suggested an index for a table under --min-rows")
+	if s := CRDBSuggestion(strings.Split(crdbPlan, "\n"), 500000); s == nil || s.EstRows != 200000 {
+		t.Fatal("a count under --min-rows is left for the caller to check")
 	}
 	if CRDBSuggestion([]string{"• scan", "  estimated row count: 10 (100% of the table)"}, 1) != nil {
 		t.Fatal("suggestion without a recommendation")
