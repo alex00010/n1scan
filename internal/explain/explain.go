@@ -25,6 +25,9 @@ type Config struct {
 	Timeout   time.Duration // statement_timeout for EXPLAIN, default 2s
 	MinRows   float64       // only suggest for tables with at least this many rows, default 1000
 	DialTries int
+	// PrepareOnly explains parameterised queries with PREPARE + a forced
+	// generic plan even on PostgreSQL 16+ (the PostgreSQL 12-15 path; tests).
+	PrepareOnly bool
 }
 
 // Explainer is safe for concurrent use; calls are serialised on one connection.
@@ -133,11 +136,19 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 		return nil, fmt.Errorf("explain connection: %w", err)
 	}
 	opts := "FORMAT JSON, VERBOSE"
+	prepare := false
 	if placeholder.MatchString(sql) {
-		if e.version < 160000 {
-			return nil, errors.New("explaining parameterised queries needs PostgreSQL 16+ (EXPLAIN GENERIC_PLAN)")
+		switch {
+		case e.version >= 160000 && !e.cfg.PrepareOnly:
+			opts += ", GENERIC_PLAN"
+		case e.version >= 120000:
+			// PostgreSQL 12-15: PREPARE the statement and EXPLAIN EXECUTE it
+			// with plan_cache_mode forcing the generic plan, so the NULL
+			// arguments do not shape the plan
+			prepare = true
+		default:
+			return nil, errors.New("explaining parameterised queries needs PostgreSQL 12+")
 		}
-		opts += ", GENERIC_PLAN"
 	}
 	tx, err := e.conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -149,7 +160,34 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 	}
 	// Simple protocol so $n placeholders reach the server untouched. The text
 	// is a single statement (checked by Explainable) and runs read-only.
-	res, err := tx.Conn().PgConn().Exec(ctx, "EXPLAIN ("+opts+") "+sql).ReadAll()
+	stmt := "EXPLAIN (" + opts + ") " + sql
+	if prepare {
+		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_generic_plan"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Conn().PgConn().Exec(ctx, "PREPARE n1scan_explain AS "+sql).ReadAll(); err != nil {
+			return nil, fmt.Errorf("PREPARE for EXPLAIN: %w", err)
+		}
+		// prepared statements outlive the transaction: drop it after the
+		// rollback (DEALLOCATE fails inside an aborted transaction)
+		defer func() {
+			tx.Rollback(context.Background())
+			e.conn.PgConn().Exec(context.Background(), "DEALLOCATE n1scan_explain").ReadAll()
+		}()
+		var n int
+		if err := tx.QueryRow(ctx, "SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = 'n1scan_explain'").Scan(&n); err != nil {
+			return nil, err
+		}
+		args := make([]string, n)
+		for i := range args {
+			args[i] = "NULL"
+		}
+		stmt = "EXPLAIN (" + opts + ") EXECUTE n1scan_explain"
+		if n > 0 {
+			stmt += "(" + strings.Join(args, ", ") + ")"
+		}
+	}
+	res, err := tx.Conn().PgConn().Exec(ctx, stmt).ReadAll()
 	if err != nil {
 		return nil, err
 	}
@@ -163,16 +201,29 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 	var best *event.Suggestion
 	for _, sc := range scans {
 		cols, ok := FilterColumns(sc.Filter)
-		if !ok || len(cols) == 0 {
+		expr := ""
+		if ok && len(cols) == 0 {
+			if ex := FilterExpressions(sc.Filter); len(ex) > 0 {
+				expr = ex[0]
+			}
+		}
+		if !ok || (len(cols) == 0 && expr == "") {
 			continue
 		}
 		var rows float64
 		var hasIndex bool
 		rel := pgx.Identifier{sc.Schema, sc.Relation}.Sanitize()
-		err := tx.QueryRow(ctx, `SELECT c.reltuples::float8,
-			EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
-			        WHERE i.indrelid = c.oid AND a.attname = $2)
-			FROM pg_class c WHERE c.oid = $1::regclass`, rel, unquote(cols[0])).Scan(&rows, &hasIndex)
+		if expr != "" {
+			err = tx.QueryRow(ctx, `SELECT c.reltuples::float8,
+				EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indexprs IS NOT NULL
+				        AND pg_get_indexdef(i.indexrelid) ILIKE '%' || $2 || '%')
+				FROM pg_class c WHERE c.oid = $1::regclass`, rel, expr).Scan(&rows, &hasIndex)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT c.reltuples::float8,
+				EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+				        WHERE i.indrelid = c.oid AND a.attname = $2)
+				FROM pg_class c WHERE c.oid = $1::regclass`, rel, unquote(cols[0])).Scan(&rows, &hasIndex)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -193,22 +244,28 @@ func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion,
 		for _, c := range cols {
 			s.Columns = append(s.Columns, unquote(c))
 		}
+		if expr != "" {
+			s.Columns = []string{expr}
+		}
 		if hasIndex {
 			s.Reason = fmt.Sprintf("sequential scan on %s (~%.0f rows) although an index starting with %s exists; the planner thinks it is not selective enough", s.Table, rows, s.Columns[0])
 		} else {
-			qcols := make([]string, len(cols))
+			qcols := make([]string, len(s.Columns))
 			for i, c := range s.Columns {
 				qcols[i] = pgx.Identifier{c}.Sanitize()
 				if simpleIdent.MatchString(c) {
 					qcols[i] = c
 				}
 			}
+			if expr != "" {
+				qcols = []string{"(" + expr + ")"} // expression indexes need their own parentheses
+			}
 			tbl := pgx.Identifier{sc.Schema, sc.Relation}.Sanitize()
 			if simpleIdent.MatchString(sc.Schema) && simpleIdent.MatchString(sc.Relation) {
 				tbl = sc.Schema + "." + sc.Relation
 			}
 			s.DDL = fmt.Sprintf("CREATE INDEX CONCURRENTLY ON %s (%s);", tbl, strings.Join(qcols, ", "))
-			s.Reason = fmt.Sprintf("sequential scan on %s (~%.0f rows) filtering on %s, run once per repetition", s.Table, rows, strings.Join(s.Columns, ", "))
+			s.Reason = fmt.Sprintf("sequential scan on %s (~%.0f rows) filtering on %s, run once per repetition; the index also adds a little work to every write on the table", s.Table, rows, strings.Join(s.Columns, ", "))
 		}
 		if best == nil || s.EstRows > best.EstRows {
 			best = s
@@ -312,6 +369,26 @@ func FilterColumns(filter string) (cols []string, ok bool) {
 		}
 	}
 	return append(eq, rng...), true
+}
+
+var exprRe = regexp.MustCompile(`(?i)\b(lower|upper)\(\(?(` + identPart + `(?:\.` + identPart + `)*)\)?(?:::[a-z][a-z ]*)?\)\s*=\s*(?:\$\d+|')`)
+
+// FilterExpressions returns lower(col) / upper(col) equality expressions of
+// a scan filter, which a plain column index cannot serve.
+func FilterExpressions(filter string) []string {
+	if strings.Contains(filter, " OR ") {
+		return nil
+	}
+	var out []string
+	for _, m := range exprRe.FindAllStringSubmatch(filter, -1) {
+		path := splitPath(m[2])
+		col := path[len(path)-1]
+		if !simpleIdent.MatchString(col) {
+			col = pgx.Identifier{unquote(col)}.Sanitize()
+		}
+		out = append(out, strings.ToLower(m[1])+"("+col+")")
+	}
+	return out
 }
 
 func splitPath(p string) []string {

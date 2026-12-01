@@ -17,6 +17,10 @@
   `max_unique_queries`, `max_n1` and `max_burst`, for the whole run or per
   route; reported in the summary and PR comment, enforced with `--ci`.
   Unknown keys are rejected.
+- Index suggestions on PostgreSQL 12-15 for parameterised queries (`PREPARE`
+  with `plan_cache_mode = force_generic_plan`, then `EXPLAIN EXECUTE`), and
+  expression indexes for `lower(col)` / `upper(col)` filters. Suggestions
+  mention the extra write cost.
 - `eval/`: 20 scenarios with a known answer, run in CI with a precision and
   recall gate. Current: precision 1.00, recall 1.00.
 

@@ -95,3 +95,50 @@ func TestSuggestLive(t *testing.T) {
 		t.Fatalf("camelCase: %+v %v", s, err)
 	}
 }
+
+func TestFilterExpressions(t *testing.T) {
+	for in, want := range map[string][]string{
+		"(lower((email)::text) = $1)":         {"lower(email)"},
+		"(upper((u.code)::text) = 'X'::text)": {"upper(code)"},
+		`(lower(("Email")::text) = $1)`:       {`lower("Email")`},
+		"((lower(email) = $1) OR (id = 2))":   nil,
+		"(posts.author_id = $1)":              nil,
+	} {
+		if got := FilterExpressions(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q want %q", in, got, want)
+		}
+	}
+}
+
+// The PostgreSQL 12-15 path (PREPARE + forced generic plan), exercised on
+// whatever server N1SCAN_TEST_DSN points at, plus expression indexes.
+func TestSuggestPrepareAndExpressions(t *testing.T) {
+	dsn := os.Getenv("N1SCAN_TEST_DSN")
+	if dsn == "" {
+		t.Skip("N1SCAN_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	e := New(Config{DSN: dsn, PrepareOnly: true})
+	defer e.Close()
+	for i := 0; i < 2; i++ { // twice: the prepared statement must have been dropped
+		s, err := e.Suggest(ctx, "SELECT * FROM posts WHERE author_id = $1 AND title <> $2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.posts (author_id);" {
+			t.Fatalf("prepare path: %+v", s)
+		}
+		delete(e.cache, "select * from posts where author_id = ? and title <> ?")
+	}
+	if _, err := e.conn.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.conn.Exec(ctx, "DROP TABLE IF EXISTS n1_users; CREATE TABLE n1_users AS SELECT g AS id, 'User' || g || '@example.com' AS email FROM generate_series(1, 5000) g; ANALYZE n1_users"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.conn.Exec(ctx, "DROP TABLE IF EXISTS n1_users")
+	s, err := e.Suggest(ctx, "SELECT id FROM n1_users WHERE lower(email) = $1")
+	if err != nil || s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.n1_users ((lower(email)));" {
+		t.Fatalf("expression: %+v %v", s, err)
+	}
+}

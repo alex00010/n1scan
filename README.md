@@ -247,8 +247,8 @@ sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and 
 - PostgreSQL only (MySQL is a wanted contribution).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
-- Index suggestions only cover sequential scans with simple column filters; expressions such as `lower(email) = $1` are skipped.
-- Parameterised queries are explained with `GENERIC_PLAN`, which needs PostgreSQL 16 or newer.
+- Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.
+- Parameterised queries are explained with `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+, and with `PREPARE` plus a forced generic plan on PostgreSQL 12-15.
 - Loops spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
 - Without lineage (the parent's rows never crossed the wire, for example ids from a cache), detection falls back to timing and repetition: a loop that pauses longer than `--gap` is then missed, and a loop spread over a pool in parallel is reported as `parallel`.
 - Lineage compares values, not meaning: a loop over small consecutive integers can match an unrelated result that holds the same integers.
