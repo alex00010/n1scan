@@ -46,7 +46,7 @@ const mcpProtocol = "2025-06-18"
 var mcpTools = []map[string]any{
 	{
 		"name": "n1scan_scan",
-		"description": "Run a command (tests, a script hitting an endpoint) with its PostgreSQL connection string pointed at n1scan, and report N+1 queries, the parent query that caused each loop, and the number of queries. " +
+		"description": "Run a command (tests, a script hitting an endpoint) with its PostgreSQL connection string pointed at n1scan, and report N+1 queries, the parent query that caused each loop, slow queries (100 ms or more) and the number of queries. " +
 			"Returns a summary and the path of a JSON report to pass to n1scan_diff. Measure before and after a change with the same command.",
 		"inputSchema": map[string]any{
 			"type": "object",
@@ -294,9 +294,14 @@ func describeReport(rep string, doc *report.Document, nothing string) (string, b
 		return b.String(), true
 	}
 	n := doc.Count(event.KindNPlusOne)
-	fmt.Fprintf(&b, "n+1 findings: %d (other findings: %d)\n", n, len(doc.Findings)-n)
+	slow := doc.Count(event.KindSlow)
+	fmt.Fprintf(&b, "n+1 findings: %d (slow queries: %d, other findings: %d)\n", n, slow, len(doc.Findings)-n-slow)
 	for i, f := range doc.Findings {
-		fmt.Fprintf(&b, "\n%d. %s, %d executions, largest burst %d, id %s\n   query: %s\n", i+1, f.Kind, f.Executions, f.MaxBurst, f.ID, report.Short(f.Example, 400))
+		if f.Kind == event.KindSlow {
+			fmt.Fprintf(&b, "\n%d. slow, %s, max %.1f ms, avg %.1f ms, id %s\n   query: %s\n", i+1, report.SlowCount(f.SlowExecutions, f.Executions), f.MaxMS, f.AvgMS, f.ID, report.Short(f.Example, 400))
+		} else {
+			fmt.Fprintf(&b, "\n%d. %s, %d executions, largest burst %d, id %s\n   query: %s\n", i+1, f.Kind, f.Executions, f.MaxBurst, f.ID, report.Short(f.Example, 400))
+		}
 		if f.Parent != "" {
 			fmt.Fprintf(&b, "   parent: %s\n", report.Short(f.Parent, 400))
 		}

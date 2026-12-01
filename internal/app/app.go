@@ -29,6 +29,9 @@ type Options struct {
 	All         bool // also report duplicate, parallel and pagination bursts
 	Ignore      []*regexp.Regexp
 	MinRows     float64
+	// Slow reports query shapes with an execution at least this long; 0 turns
+	// it off.
+	Slow time.Duration
 	// Redact hides literal values and bound parameters before any output
 	// sees a statement. The raw text is only used for EXPLAIN.
 	Redact bool
@@ -70,6 +73,7 @@ func newApp(opts Options, sinks []Sink, busy func(int64) bool) *App {
 		stop:      make(chan struct{}),
 		served:    make(chan error, 1),
 	}
+	a.Summary.SlowThreshold = opts.Slow
 	a.det = detect.New(detect.Config{
 		Threshold:  opts.Threshold,
 		Gap:        opts.Gap,
@@ -197,11 +201,59 @@ func (a *App) onQuery(q event.Query) {
 			q.Err = fingerprint.RedactMessage(q.Err)
 		}
 	}
-	a.Summary.AddQuery(q.Fingerprint, fingerprint.Route(q.Tags))
+	route, source := fingerprint.Route(q.Tags), fingerprint.Source(q.Tags)
+	slow := a.opts.Slow > 0 && q.Duration >= a.opts.Slow && a.det.Interesting(q.Fingerprint) && detect.CanBeSlow(q.Fingerprint)
+	first := a.Summary.AddExecution(q, route, source, slow)
 	for _, s := range a.sinks {
 		s.Query(q)
 	}
 	a.det.Observe(q)
+	if slow {
+		a.onSlow(q, route, source, first)
+	}
+}
+
+// onSlow tells the outputs about one slow execution and, for the first one
+// of a shape, asks EXPLAIN for an index.
+func (a *App) onSlow(q event.Query, route, source string, first bool) {
+	f := event.Finding{
+		Kind:        event.KindSlow,
+		ConnID:      q.ConnID,
+		Fingerprint: q.Fingerprint,
+		FirstSQL:    q.SQL,
+		RawSQL:      q.RawSQL,
+		LastSQL:     q.SQL,
+		FirstParams: q.Params,
+		LastParams:  q.Params,
+		Count:       1,
+		Distinct:    1,
+		Total:       q.Duration,
+		Span:        q.Duration,
+		First:       q.Start,
+		Last:        q.Start.Add(q.Duration),
+		Route:       route,
+		Source:      source,
+	}
+	raw := q.RawSQL
+	if raw == "" {
+		raw = q.SQL
+	}
+	a.mu.Lock()
+	if sg, ok := a.suggested[q.Fingerprint]; ok {
+		f.Suggestion = sg
+	}
+	needExplain := first && a.exp != nil && !a.asked[q.Fingerprint] && explain.Explainable(raw)
+	if needExplain {
+		a.asked[q.Fingerprint] = true
+		a.explains.Add(1)
+	}
+	a.mu.Unlock()
+	for _, s := range a.sinks {
+		s.Finding(f)
+	}
+	if needExplain {
+		go a.explainFor(q.Fingerprint, raw)
+	}
 }
 
 func (a *App) onFinding(f event.Finding) {

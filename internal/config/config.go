@@ -40,6 +40,8 @@ type Budget struct {
 	MaxN1 *int `yaml:"max_n1"`
 	// MaxBurst caps the largest repetition of any one query in scope.
 	MaxBurst *int `yaml:"max_burst"`
+	// MaxSlow caps the slow query shapes in scope (--slow threshold).
+	MaxSlow *int `yaml:"max_slow"`
 }
 
 // Load reads and checks a config file. Unknown keys are an error, so a typo
@@ -63,13 +65,13 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: mode must be fail or warn", path)
 	}
 	for i, bu := range c.Budgets {
-		if bu.MaxQueries == nil && bu.MaxUniqueQueries == nil && bu.MaxN1 == nil && bu.MaxBurst == nil {
+		if bu.MaxQueries == nil && bu.MaxUniqueQueries == nil && bu.MaxN1 == nil && bu.MaxBurst == nil && bu.MaxSlow == nil {
 			return nil, fmt.Errorf("%s: budget %d sets no limit", path, i+1)
 		}
 		if bu.Route != "" && bu.MaxUniqueQueries != nil {
 			return nil, fmt.Errorf("%s: budget %d: max_unique_queries applies to the whole run only", path, i+1)
 		}
-		for _, v := range []*int{bu.MaxQueries, bu.MaxUniqueQueries, bu.MaxN1, bu.MaxBurst} {
+		for _, v := range []*int{bu.MaxQueries, bu.MaxUniqueQueries, bu.MaxN1, bu.MaxBurst, bu.MaxSlow} {
 			if v != nil && *v < 0 {
 				return nil, fmt.Errorf("%s: budget %d: limits cannot be negative", path, i+1)
 			}
@@ -95,7 +97,7 @@ func (c *Config) Evaluate(d *report.Document) []report.BudgetResult {
 			}
 			out = append(out, report.BudgetResult{Budget: name, Index: i + 1, Metric: metric, Limit: *limit, Actual: actual, OK: actual <= *limit})
 		}
-		queries, n1, burst := 0, 0, 0
+		queries, n1, burst, slow := 0, 0, 0, 0
 		if b.Route == "" {
 			queries = int(d.Queries)
 		} else {
@@ -109,8 +111,11 @@ func (c *Config) Evaluate(d *report.Document) []report.BudgetResult {
 			if b.Route != "" && f.Route != b.Route {
 				continue
 			}
-			if f.Kind == event.KindNPlusOne {
+			switch f.Kind {
+			case event.KindNPlusOne:
 				n1++
+			case event.KindSlow:
+				slow++
 			}
 			if f.MaxBurst > burst {
 				burst = f.MaxBurst
@@ -120,6 +125,7 @@ func (c *Config) Evaluate(d *report.Document) []report.BudgetResult {
 		add("max_unique_queries", b.MaxUniqueQueries, d.UniqueQueries)
 		add("max_n1", b.MaxN1, n1)
 		add("max_burst", b.MaxBurst, burst)
+		add("max_slow", b.MaxSlow, slow)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return !out[i].OK && out[j].OK })
 	return out

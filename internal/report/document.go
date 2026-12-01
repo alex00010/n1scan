@@ -38,6 +38,7 @@ type Document struct {
 	Connections        int64          `json:"connections"`
 	Findings           []Finding      `json:"findings"`
 	UniqueQueries      int            `json:"unique_queries"`
+	SlowThresholdMS    float64        `json:"slow_threshold_ms,omitempty"`
 	Statements         []Statement    `json:"statements,omitempty"`
 	Routes             []RouteCount   `json:"routes,omitempty"`
 	Budgets            []BudgetResult `json:"budgets,omitempty"`
@@ -87,6 +88,11 @@ type Finding struct {
 	Distinct    int               `json:"distinct_values"`
 	TotalMS     float64           `json:"total_ms"`
 	Suggestion  *event.Suggestion `json:"suggestion,omitempty"`
+	// slow findings only: executions over the threshold, the longest one
+	// and the average of all executions of the shape
+	SlowExecutions int     `json:"slow_executions,omitempty"`
+	MaxMS          float64 `json:"max_ms,omitempty"`
+	AvgMS          float64 `json:"avg_ms,omitempty"`
 }
 
 // Statement counts the executions of one fingerprint.
@@ -102,6 +108,11 @@ func FindingID(fp string) string {
 	h := sha1.Sum([]byte(strconv.Itoa(fingerprint.Version) + "\x00" + fp))
 	return hex.EncodeToString(h[:6])
 }
+
+// SlowID is the stable identity of a slow finding. It differs from the N+1
+// id of the same fingerprint, so one shape can be both without the two
+// findings matching each other in a diff.
+func SlowID(fp string) string { return FindingID("slow\x00" + fp) }
 
 // Build turns a finished summary into a document.
 func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
@@ -137,6 +148,23 @@ func Build(s *Summary, toolVersion, command string, redacted bool) *Document {
 			Suggestion:  e.Suggestion,
 		})
 	}
+	for _, e := range s.SlowEntries() {
+		d.Findings = append(d.Findings, Finding{
+			ID:             SlowID(e.Fingerprint),
+			Kind:           event.KindSlow,
+			Fingerprint:    e.Fingerprint,
+			Example:        e.Example,
+			Route:          e.Route,
+			Source:         e.Source,
+			Executions:     e.Executions,
+			SlowExecutions: e.SlowExecutions,
+			TotalMS:        ms(e.Total),
+			MaxMS:          ms(e.Max),
+			AvgMS:          ms(e.Avg()),
+			Suggestion:     e.Suggestion,
+		})
+	}
+	d.SlowThresholdMS = ms(s.SlowThreshold)
 	st := s.Shapes()
 	d.UniqueQueries = len(st)
 	d.Routes = s.Routes()
@@ -344,6 +372,8 @@ func (df *Diff) Counts() map[string]int {
 	return m
 }
 
+func msStr(v float64) string { return Dur(time.Duration(v * float64(time.Millisecond))) }
+
 func countStr(n int) string {
 	if n < 0 {
 		return "?"
@@ -361,6 +391,10 @@ func (df *Diff) WriteText(w io.Writer) {
 			continue
 		}
 		label, _ := Label(ch.Kind)
+		if ch.Kind == event.KindSlow && ch.Finding != nil {
+			fmt.Fprintf(w, "  %-6s %-9s max %s  %s\n", strings.ToUpper(ch.Status), label, msStr(ch.Finding.MaxMS), Short(ch.Fingerprint, 160))
+			continue
+		}
 		fmt.Fprintf(w, "  %-6s %-9s %s -> %s executions  %s\n", strings.ToUpper(ch.Status), label, countStr(ch.Before), countStr(ch.After), Short(ch.Fingerprint, 160))
 	}
 	for _, p := range df.Problems {
@@ -406,7 +440,11 @@ func mdDetails(w io.Writer, fs []*Finding) {
 	}
 	fmt.Fprint(w, "\n<details><summary>Details</summary>\n\n")
 	for i, f := range fs {
-		fmt.Fprintf(w, "**%d. %s** `%s`, %s, largest burst %d\n\n```sql\n%s\n```\n", i+1, mdKind(f.Kind), f.ID, plural(f.Executions, "execution", "executions"), f.MaxBurst, Short(f.Example, 1000))
+		if f.Kind == event.KindSlow {
+			fmt.Fprintf(w, "**%d. %s** `%s`, %s, max %s, avg %s\n\n```sql\n%s\n```\n", i+1, mdKind(f.Kind), f.ID, SlowCount(f.SlowExecutions, f.Executions), msStr(f.MaxMS), msStr(f.AvgMS), Short(f.Example, 1000))
+		} else {
+			fmt.Fprintf(w, "**%d. %s** `%s`, %s, largest burst %d\n\n```sql\n%s\n```\n", i+1, mdKind(f.Kind), f.ID, plural(f.Executions, "execution", "executions"), f.MaxBurst, Short(f.Example, 1000))
+		}
 		if wh := Where(f.Route, f.Source); wh != "" {
 			fmt.Fprintf(w, "In `%s`\n\n", strings.ReplaceAll(wh, "`", "'"))
 		}
@@ -463,14 +501,33 @@ func WriteMarkdown(w io.Writer, d *Document) {
 	default:
 		fmt.Fprintf(w, "### n1scan: no N+1 queries, %s\n\n", plural(len(d.Findings), "other finding", "other findings"))
 	}
-	fmt.Fprint(w, "| Kind | Query | Executions | Largest burst | Time |\n|---|---|---:|---:|---:|\n")
-	var fs []*Finding
+	var fs, slow []*Finding
 	for i := range d.Findings {
 		f := &d.Findings[i]
+		if f.Kind == event.KindSlow {
+			slow = append(slow, f)
+			continue
+		}
+		if len(fs) == 0 {
+			fmt.Fprint(w, "| Kind | Query | Executions | Largest burst | Time |\n|---|---|---:|---:|---:|\n")
+		}
 		fs = append(fs, f)
 		fmt.Fprintf(w, "| %s | %s | %d | %d | %.1f ms |\n", mdKind(f.Kind), mdCell(f.Fingerprint, 120), f.Executions, f.MaxBurst, f.TotalMS)
 	}
-	mdDetails(w, fs)
+	if len(slow) > 0 {
+		head := "Slow queries"
+		if d.SlowThresholdMS > 0 {
+			head += " (an execution took " + msStr(d.SlowThresholdMS) + " or more)"
+		}
+		if len(fs) > 0 {
+			fmt.Fprintln(w)
+		}
+		fmt.Fprintf(w, "**%s**\n\n| Query | Slow / all | Max | Avg | Time |\n|---|---:|---:|---:|---:|\n", head)
+		for _, f := range slow {
+			fmt.Fprintf(w, "| %s | %d / %d | %s | %s | %.1f ms |\n", mdCell(f.Fingerprint, 120), f.SlowExecutions, f.Executions, msStr(f.MaxMS), msStr(f.AvgMS), f.TotalMS)
+		}
+	}
+	mdDetails(w, append(fs, slow...))
 	mdFooter(w, d)
 }
 

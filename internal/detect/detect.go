@@ -461,6 +461,21 @@ func (d *Detector) continues(b *burst, q event.Query) bool {
 	return b.cand.Has(b.candCol, q.ParamHashes[b.candParam])
 }
 
+// CanBeSlow reports whether a fingerprint is a statement worth reporting as
+// slow: reads and writes, not schema changes, maintenance or session commands
+// (a migration's CREATE INDEX or a COMMIT waiting on disk is slow by nature).
+func CanBeSlow(fp string) bool {
+	first := fp
+	if i := strings.IndexAny(fp, " ("); i >= 0 {
+		first = fp[:i]
+	}
+	switch first {
+	case "select", "with", "insert", "update", "delete", "merge", "values", "table":
+		return true
+	}
+	return false
+}
+
 // IsWrite reports whether a fingerprint is a data-modifying statement.
 func IsWrite(fp string) bool {
 	first := fp

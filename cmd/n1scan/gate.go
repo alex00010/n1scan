@@ -16,7 +16,7 @@ import (
 
 func addGateFlags(fs *flag.FlagSet, failOn, failKinds *string, allowGrowth *float64) {
 	fs.StringVar(failOn, "fail-on", "new", "with a baseline, what fails: new, worse (new or grown) or any")
-	fs.StringVar(failKinds, "fail-kinds", "n+1", "comma-separated finding kinds that can fail: n+1, batchable, duplicate")
+	fs.StringVar(failKinds, "fail-kinds", "n+1", "comma-separated finding kinds that can fail: n+1, batchable, duplicate, slow")
 	fs.Float64Var(allowGrowth, "allow-growth", 20, "percent a known finding's largest burst may grow before it counts as worse")
 }
 
@@ -26,10 +26,10 @@ func kindList(s string) ([]string, error) {
 		k = strings.TrimSpace(k)
 		switch k {
 		case "":
-		case event.KindNPlusOne, event.KindBatchable, event.KindDuplicate, event.KindParallel, event.KindPagination:
+		case event.KindNPlusOne, event.KindBatchable, event.KindDuplicate, event.KindParallel, event.KindPagination, event.KindSlow:
 			out = append(out, k)
 		default:
-			return nil, fmt.Errorf("--fail-kinds: unknown kind %q (n+1, batchable, duplicate, parallel, pagination)", k)
+			return nil, fmt.Errorf("--fail-kinds: unknown kind %q (n+1, batchable, duplicate, parallel, pagination, slow)", k)
 		}
 	}
 	return out, nil
@@ -44,6 +44,9 @@ func checkGate(failOn string) error {
 }
 
 func validate(f *flags) error {
+	if f.slow < 0 {
+		return fmt.Errorf("--slow cannot be negative (0 turns it off)")
+	}
 	if _, err := kindList(f.failKinds); err != nil {
 		return err
 	}

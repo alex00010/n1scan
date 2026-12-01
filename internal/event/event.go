@@ -44,6 +44,9 @@ const (
 	// KindPagination: each execution's parameter came out of the previous
 	// execution's rows (keyset pagination, cursor walks).
 	KindPagination = "pagination"
+	// KindSlow: one execution took at least the --slow threshold. Reported per
+	// query shape, not per burst; never fails --ci unless asked for.
+	KindSlow = "slow"
 )
 
 // Finding is a burst of repeated statements reported by the detector.

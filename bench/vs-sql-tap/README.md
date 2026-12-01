@@ -7,7 +7,7 @@ I wrote them myself, so they may favour the cases n1scan was built for; the
 script is here so anyone can add a case or rerun it.
 
 - n1scan: v0.2.0 and the v0.3 detector with lineage (rerun 1 Dec 2026), default flags.
-- [sql-tap](https://github.com/proto-tap/sql-tap): commit `d26d3f1` (23 Nov 2026, still its latest commit on 30 Nov),
+- [sql-tap](https://github.com/proto-tap/sql-tap): commit `d26d3f1` (23 Nov 2026, v0.5.0, still its latest commit on 1 Dec),
   built from source (run on 29 Nov 2026). Its `sql-tap` client needed a small
   patch to build on Windows (`Setpgid`/`Kill` in `run.go`); `sql-tapd` built
   unchanged. sql-tap waits 11 s between alerts, so scenarios were spaced out.
@@ -28,13 +28,16 @@ What this shows, without spin:
 
 - n1scan gives more context per finding (parent query, index) and does not
   call identical repeated queries an N+1.
-- sql-tap catches pooled N+1s by default; n1scan needs `--scope global` today.
+- Both catch the N+1 spread over a pool by default (n1scan since v0.3, by
+  tracing the loop's values back to the parent's rows on another connection;
+  v0.2.0 needed `--scope global`).
 - With v0.2.0 both tools flagged independent parallel lookups (`load`) as an
   N+1 and both missed loops paced slower than their window. The v0.3 detector
   fixes both by matching the loop's parameters against the parent's result
   rows (lineage); sql-tap at `d26d3f1` still has both problems.
 - Things not measured here: MySQL/TiDB (sql-tap only), web UI (sql-tap only),
-  Windows binaries (n1scan only), proxy latency of sql-tap.
+  Windows binaries (n1scan only), proxy latency of sql-tap, slow queries (both
+  report them; n1scan adds an index suggestion).
 
 ## Rerun
 
