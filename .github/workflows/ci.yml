@@ -112,6 +112,12 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go build ./cmd/n1scan
+      - name: Demo (simulated database, no PostgreSQL)
+        shell: bash
+        run: |
+          go run ./cmd/n1scan demo --no-color | tee demo.txt
+          grep -q "parent proven: 12/12" demo.txt
+          grep -q "queries 13 -> 2" demo.txt
       - name: Action on this OS (no database, so nothing is measured)
         id: act
         continue-on-error: true

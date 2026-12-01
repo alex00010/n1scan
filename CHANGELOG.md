@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.1 (2026-12-01)
+
+### Added
+- `n1scan demo`: a small app with an N+1 against a simulated PostgreSQL
+  inside the binary, then the fix and the diff. Nothing to install.
+- `internal/pgfake`, a minimal in-process PostgreSQL (startup, simple query
+  protocol) used by the demo and by proxy tests that now run without a
+  database, including on the Windows and macOS CI jobs.
+- `bench/overhead`: pgbench numbers for v0.1.0 and v0.3.0 (1 and 16 clients,
+  simple, extended and prepared).
+
 ## v0.3.0 (2026-12-01)
 
 Detector v2: n1scan proves which query a loop iterates over, and uses that
