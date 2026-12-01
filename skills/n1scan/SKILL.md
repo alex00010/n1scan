@@ -78,7 +78,7 @@ away between two runs as fixed unless the cause changed: timings vary.
 ## CI
 
 ```yaml
-- uses: alex00010/n1scan@v0.7.0
+- uses: alex00010/n1scan@v0.8.0
   with:
     command: npm test
     baseline: n1scan.baseline.json   # created on first run; commit it

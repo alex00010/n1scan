@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.0 (2026-12-01)
 
 ### Added
 - CockroachDB: index suggestions from the optimizer's own recommendation in
