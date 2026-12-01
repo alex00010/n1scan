@@ -138,3 +138,15 @@ func TestLineageText(t *testing.T) {
 		t.Error("ordinal")
 	}
 }
+
+func TestDiffMarkdownShowsBudgets(t *testing.T) {
+	base := Build(summaryWith(nplus), "t", "x", true)
+	head := Build(summaryWith(nplus), "t", "x", true)
+	head.Budgets = []BudgetResult{{Budget: "whole run", Index: 1, Metric: "max_queries", Limit: 10, Actual: 61}}
+	var b bytes.Buffer
+	Compare(base, head, CompareOptions{}).WriteMarkdown(&b, "new", []string{event.KindNPlusOne})
+	out := b.String()
+	if !strings.Contains(out, "Query budget exceeded") || strings.Index(out, "Query budget exceeded") > strings.Index(out, "<sub>") {
+		t.Fatalf("budgets missing or after the footer:\n%s", out)
+	}
+}

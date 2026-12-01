@@ -58,6 +58,7 @@ type burst struct {
 	prevSample         *lineage.Sample // rows of the previous execution
 	chained            int             // executions whose values came from the previous one's rows
 	lastCheck          int             // count at the last lineage computation
+	trace              string          // trace id when grouped by request
 	before             []recentQ       // statements seen on the connection before the burst began
 }
 
@@ -186,6 +187,7 @@ func (d *Detector) Observe(q event.Query) {
 			Route:       fingerprint.Route(q.Tags),
 			Source:      fingerprint.Source(q.Tags),
 		}
+		b.trace = k.trace
 		b.before = append([]recentQ(nil), d.recent[q.ConnID]...)
 		d.bursts[k] = b
 	}
@@ -308,8 +310,8 @@ func (d *Detector) guessParentLocked(b *burst, conn int64) string {
 		if r.fp == b.f.Fingerprint {
 			continue
 		}
-		k := key{fp: r.fp}
-		if d.cfg.Scope != ScopeGlobal {
+		k := key{fp: r.fp, trace: b.trace}
+		if b.trace == "" && d.cfg.Scope != ScopeGlobal {
 			k.conn = conn
 		}
 		if sib := d.bursts[k]; sib != nil && sib.f.Count > 1 {
@@ -431,6 +433,9 @@ func (d *Detector) findCandidate(b *burst, hashes []uint64) {
 				continue
 			}
 			for p, h := range hashes {
+				if !r.sample.HasValue(h) {
+					continue
+				}
 				for c := range r.sample.Cols {
 					if r.sample.Has(c, h) {
 						b.cand, b.candParam, b.candCol = r.sample, p, c
@@ -490,7 +495,19 @@ func (d *Detector) closeConn(conn int64) {
 func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
 	delete(d.bursts, k)
 	if !b.reported {
-		return event.Finding{}, false
+		// reconsider a burst that was hidden at its last checkpoint: more
+		// values may prove its parent now
+		if b.f.Count < d.cfg.Threshold || b.lastCheck == b.f.Count {
+			return event.Finding{}, false
+		}
+		b.f.ParentSQL, b.f.Lineage = d.parentLocked(b, b.lastConn)
+		b.f.Kind = d.kindLocked(b)
+		if !d.reportable(b.f.Kind) {
+			return event.Finding{}, false
+		}
+		d.nextID++
+		b.f.ID = d.nextID
+		b.reported = true
 	}
 	f := b.f
 	f.Final = true
@@ -501,7 +518,9 @@ func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
 	b.f.Lineage = f.Lineage
 	f.Kind = d.kindLocked(b)
 	if !d.reportable(f.Kind) {
-		return event.Finding{}, false
+		// it was shown live as one kind and turned out to be another: tell
+		// the outputs so they can drop it (not counted in the summary)
+		f.Withdrawn = true
 	}
 	return f, true
 }

@@ -1,0 +1,53 @@
+{
+  "schema": "n1scan/report/v1",
+  "tool_version": "dev",
+  "fingerprint_version": 1,
+  "command": "clients/go/goclient.exe pgx n1",
+  "exit_code": 0,
+  "redacted": true,
+  "started": "2026-12-01T04:41:04.932Z",
+  "elapsed_ms": 545.33,
+  "queries": 21,
+  "connections": 1,
+  "findings": [
+    {
+      "id": "c7f79eb5a77d",
+      "kind": "n+1",
+      "fingerprint": "select count(*) from (select id, title from posts where author_id = ?) p",
+      "example_sql": "SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p",
+      "parent_sql": "SELECT id FROM authors ORDER BY id LIMIT ?",
+      "lineage": {
+        "param": 1,
+        "column": "column 1",
+        "matched": 20,
+        "of": 20,
+        "in_row_order": true
+      },
+      "bursts": 1,
+      "executions": 20,
+      "max_burst": 20,
+      "distinct_values": 20,
+      "total_ms": 185.414,
+      "suggestion": {
+        "table": "public.posts",
+        "columns": [
+          "author_id"
+        ],
+        "table_rows": 200000,
+        "ddl": "CREATE INDEX CONCURRENTLY ON public.posts (author_id);",
+        "reason": "sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition; the index also adds a little work to every write on the table"
+      }
+    }
+  ],
+  "unique_queries": 2,
+  "statements": [
+    {
+      "fingerprint": "select count(*) from (select id, title from posts where author_id = ?) p",
+      "executions": 20
+    },
+    {
+      "fingerprint": "select id from authors order by id limit ?",
+      "executions": 1
+    }
+  ]
+}

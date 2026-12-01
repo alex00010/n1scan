@@ -1,0 +1,44 @@
+name: n1scan
+
+# n1scan checks its own example client on every pull request, with the
+# GitHub Action from this repository and a committed baseline. The known
+# N+1 in clients/go is in testdata/n1scan.baseline.json, so this job only
+# fails, and the sticky comment only turns red, if a change adds a new one.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  n1scan:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/n1demo?sslmode=disable
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Demo database and client
+        run: |
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE n1demo"
+          psql -h 127.0.0.1 -U postgres -d n1demo -q -f testdata/demo.sql
+          go build -o n1scan ./cmd/n1scan
+          (cd clients/go && go build -o goclient .)
+      - uses: ./
+        with:
+          binary: ./n1scan
+          command: clients/go/goclient pgx n1
+          baseline: testdata/n1scan.baseline.json

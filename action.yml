@@ -121,8 +121,11 @@ runs:
             flags+=(--update-baseline)
           fi
         fi
+        # split extra flags on spaces without expanding * or ? as file names
+        set -f
         # shellcheck disable=SC2206
         flags+=($N1_ARGS)
+        set +f
         # macOS runners ship bash 3.2: no empty arrays under set -u
         "$N1_BIN" "${flags[@]}" -- bash -c "$N1_COMMAND"
         code=$?

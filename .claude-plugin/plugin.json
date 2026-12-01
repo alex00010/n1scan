@@ -1,15 +1,37 @@
 {
   "name": "n1scan",
+  "version": "0.4.1",
   "description": "Find the N+1 queries in an app that uses PostgreSQL, fix them, and prove the fix by measuring the real queries before and after.",
-  "author": { "name": "alex00010" },
+  "author": {
+    "name": "alex00010"
+  },
   "homepage": "https://github.com/alex00010/n1scan",
   "repository": "https://github.com/alex00010/n1scan",
   "license": "MIT",
-  "keywords": ["postgres", "postgresql", "n+1", "orm", "performance", "sql"],
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "n+1",
+    "orm",
+    "performance",
+    "sql"
+  ],
+  "network": {
+    "hosts": [
+      "registry.npmjs.org",
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ]
+  },
   "mcpServers": {
     "n1scan": {
       "command": "npx",
-      "args": ["-y", "n1scan", "mcp"]
+      "args": [
+        "-y",
+        "n1scan",
+        "mcp"
+      ]
     }
   }
 }

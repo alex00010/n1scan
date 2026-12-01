@@ -66,9 +66,12 @@ type Finding struct {
 	Last        time.Time     `json:"last"`
 	Final       bool          `json:"final"` // burst is over, numbers won't change
 	Lineage     *Lineage      `json:"lineage,omitempty"`
-	Route       string        `json:"route,omitempty"`  // from sqlcommenter / query-log tags
-	Source      string        `json:"source,omitempty"` // file:line from tags
-	Suggestion  *Suggestion   `json:"suggestion,omitempty"`
+	// Withdrawn marks a final event for a burst reported live that turned out
+	// to be a kind that is not reported (parallel, pagination without --all).
+	Withdrawn  bool        `json:"withdrawn,omitempty"`
+	Route      string      `json:"route,omitempty"`  // from sqlcommenter / query-log tags
+	Source     string      `json:"source,omitempty"` // file:line from tags
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
 }
 
 // Lineage is evidence that the loop's parameter values came out of the
