@@ -7,6 +7,10 @@
   exit status (bash 3.2 rejects an empty array under `set -u`). CI now runs
   the action on Windows and macOS too.
 
+### Changed
+- Each statement is lexed once: the fingerprint pass also produces the
+  redacted text (about 1 µs and 14 allocations less per query).
+
 ## v0.2.0 (2026-12-01)
 
 The CI gate release: adopt n1scan in a project that already has N+1 queries
