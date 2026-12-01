@@ -192,6 +192,9 @@ func baseOptions(f *flags) (app.Options, error) {
 type printer struct {
 	text *report.Text
 	js   *report.JSON
+	// batch: text findings are not printed as they happen (n1scan logs reads
+	// a whole log at once), only in the summary
+	batch bool
 }
 
 func (p printer) Conn(int64, bool, map[string]string) {}
@@ -204,7 +207,7 @@ func (p printer) Finding(f event.Finding) {
 	if p.js != nil {
 		p.js.Finding(f)
 	}
-	if p.text != nil {
+	if p.text != nil && !p.batch {
 		p.text.Finding(f)
 	}
 }
@@ -212,7 +215,7 @@ func (p printer) Suggestion(fp string, s *event.Suggestion) {
 	if p.js != nil {
 		p.js.Suggestion(fp, s)
 	}
-	if p.text != nil {
+	if p.text != nil && !p.batch {
 		p.text.Suggestion(fp, s)
 	}
 }

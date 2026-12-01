@@ -145,7 +145,7 @@ func logsCmd(args []string) int {
 		io.WriteString(os.Stderr, "n1scan logs: timestamps have whole seconds only (%t); grouping with --gap 1.1s. Use %m in log_line_prefix for finer grouping.\n")
 	}
 
-	var p printer
+	p := printer{batch: true}
 	if f.jsonOut {
 		p.js = report.NewJSON(os.Stdout, f.jsonQueries)
 	} else {

@@ -305,7 +305,11 @@ func (t *Text) Summary(s *Summary) {
 	}
 	for i, e := range es {
 		label, code := Label(e.Kind)
-		fmt.Fprintf(t.w, "\n  %d. %s  %d executions in %d burst(s), largest %d, %s spent\n     %s\n", i+1, t.c(code, label), e.Executions, e.Bursts, e.MaxBurst, Dur(e.Total), Short(e.Fingerprint, 300))
+		spent := ""
+		if e.Total > 0 { // a log without durations (log_statement = 'all') has none
+			spent = ", " + Dur(e.Total) + " spent"
+		}
+		fmt.Fprintf(t.w, "\n  %d. %s  %d executions in %d burst(s), largest %d%s\n     %s\n", i+1, t.c(code, label), e.Executions, e.Bursts, e.MaxBurst, spent, Short(e.Fingerprint, 300))
 		if e.Parent != "" {
 			fmt.Fprintf(t.w, "     %s %s\n", t.c("2", "after:"), Short(e.Parent, 300))
 		}
