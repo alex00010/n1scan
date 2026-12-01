@@ -1,0 +1,130 @@
+2026-12-01 13:08:51.893 CET [43696] LOG:  starting PostgreSQL 18.1 on x86_64-windows, compiled by msvc-19.44.35219, 64-bit
+2026-12-01 13:08:51.895 CET [43696] LOG:  listening on IPv4 address "127.0.0.1", port 54320
+2026-12-01 13:08:51.963 CET [10976] LOG:  database system was shut down at 2026-12-01 13:08:51 CET
+2026-12-01 13:08:51.972 CET [43696] LOG:  database system is ready to accept connections
+2026-12-01 13:08:58.244 CET [5020] LOG:  duration: 127.906 ms  statement: SELECT id, title FROM posts WHERE author_id = 1; SELECT id, title FROM posts WHERE author_id = 2; SELECT id, title FROM posts WHERE author_id = 3; SELECT id, title FROM posts WHERE author_id = 4; SELECT id, title FROM posts WHERE author_id = 5; SELECT id, title FROM posts WHERE author_id = 6; SELECT id, title FROM posts WHERE author_id = 7; SELECT id, title FROM posts WHERE author_id = 8; SELECT id, title FROM posts WHERE author_id = 9; SELECT id, title FROM posts WHERE author_id = 10; SELECT id, title FROM posts WHERE author_id = 11; SELECT id, title FROM posts WHERE author_id = 12; SELECT id, title FROM posts WHERE author_id = 13; SELECT id, title FROM posts WHERE author_id = 14; SELECT id, title FROM posts WHERE author_id = 15; SELECT id, title FROM posts WHERE author_id = 16; SELECT id, title FROM posts WHERE author_id = 17; SELECT id, title FROM posts WHERE author_id = 18; SELECT id, title FROM posts WHERE author_id = 19; SELECT id, title FROM posts WHERE author_id = 20;
+2026-12-01 13:08:58.739 CET [28008] LOG:  duration: 2.430 ms  parse stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:58.739 CET [28008] LOG:  duration: 0.144 ms  bind stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:58.739 CET [28008] LOG:  duration: 0.019 ms  execute stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:58.740 CET [28008] LOG:  duration: 0.022 ms  statement: begin read only
+2026-12-01 13:08:58.740 CET [28008] LOG:  duration: 0.025 ms  statement: SET LOCAL statement_timeout = 2000
+2026-12-01 13:08:58.742 CET [28008] LOG:  duration: 1.989 ms  statement: EXPLAIN (FORMAT JSON, VERBOSE) SELECT id, title FROM posts WHERE author_id = 1
+2026-12-01 13:08:58.745 CET [28008] LOG:  duration: 2.996 ms  parse stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass
+2026-12-01 13:08:58.755 CET [28008] LOG:  duration: 9.149 ms  bind stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass
+2026-12-01 13:08:58.755 CET [28008] DETAIL:  Parameters: $1 = 'posts', $2 = 'author_id'
+2026-12-01 13:08:58.755 CET [28008] LOG:  duration: 0.076 ms  execute stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass
+2026-12-01 13:08:58.755 CET [28008] DETAIL:  Parameters: $1 = 'posts', $2 = 'author_id'
+2026-12-01 13:08:58.755 CET [28008] LOG:  duration: 0.044 ms  statement: rollback
+2026-12-01 13:08:58.850 CET [29744] LOG:  duration: 16.022 ms  statement: SELECT id, title FROM posts WHERE author_id IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20);
+2026-12-01 13:08:59.365 CET [24552] LOG:  duration: 1.189 ms  parse stmtcache_010f7cabd5b10df22aebec67c192b0d7bf145caffcfc318a: SELECT id FROM authors ORDER BY id LIMIT 20
+2026-12-01 13:08:59.367 CET [24552] LOG:  duration: 1.862 ms  bind stmtcache_010f7cabd5b10df22aebec67c192b0d7bf145caffcfc318a: SELECT id FROM authors ORDER BY id LIMIT 20
+2026-12-01 13:08:59.367 CET [24552] LOG:  duration: 0.162 ms  execute stmtcache_010f7cabd5b10df22aebec67c192b0d7bf145caffcfc318a: SELECT id FROM authors ORDER BY id LIMIT 20
+2026-12-01 13:08:59.369 CET [24552] LOG:  duration: 1.593 ms  parse stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.370 CET [24552] LOG:  duration: 1.179 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.370 CET [24552] DETAIL:  Parameters: $1 = '1'
+2026-12-01 13:08:59.378 CET [24552] LOG:  duration: 8.233 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.378 CET [24552] DETAIL:  Parameters: $1 = '1'
+2026-12-01 13:08:59.379 CET [24552] LOG:  duration: 0.105 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.379 CET [24552] DETAIL:  Parameters: $1 = '2'
+2026-12-01 13:08:59.385 CET [24552] LOG:  duration: 5.298 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.385 CET [24552] DETAIL:  Parameters: $1 = '2'
+2026-12-01 13:08:59.385 CET [24552] LOG:  duration: 0.098 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.385 CET [24552] DETAIL:  Parameters: $1 = '3'
+2026-12-01 13:08:59.390 CET [24552] LOG:  duration: 5.375 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.390 CET [24552] DETAIL:  Parameters: $1 = '3'
+2026-12-01 13:08:59.391 CET [24552] LOG:  duration: 0.078 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.391 CET [24552] DETAIL:  Parameters: $1 = '4'
+2026-12-01 13:08:59.396 CET [24552] LOG:  duration: 5.366 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.396 CET [24552] DETAIL:  Parameters: $1 = '4'
+2026-12-01 13:08:59.397 CET [24552] LOG:  duration: 0.110 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.397 CET [24552] DETAIL:  Parameters: $1 = '5'
+2026-12-01 13:08:59.402 CET [24552] LOG:  duration: 5.344 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.402 CET [24552] DETAIL:  Parameters: $1 = '5'
+2026-12-01 13:08:59.402 CET [24552] LOG:  duration: 0.090 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.402 CET [24552] DETAIL:  Parameters: $1 = '6'
+2026-12-01 13:08:59.408 CET [24552] LOG:  duration: 5.598 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.408 CET [24552] DETAIL:  Parameters: $1 = '6'
+2026-12-01 13:08:59.408 CET [24552] LOG:  duration: 0.036 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.408 CET [24552] DETAIL:  Parameters: $1 = '7'
+2026-12-01 13:08:59.414 CET [24552] LOG:  duration: 5.782 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.414 CET [24552] DETAIL:  Parameters: $1 = '7'
+2026-12-01 13:08:59.415 CET [24552] LOG:  duration: 0.031 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.415 CET [24552] DETAIL:  Parameters: $1 = '8'
+2026-12-01 13:08:59.420 CET [24552] LOG:  duration: 5.815 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.420 CET [24552] DETAIL:  Parameters: $1 = '8'
+2026-12-01 13:08:59.421 CET [24552] LOG:  duration: 0.017 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.421 CET [24552] DETAIL:  Parameters: $1 = '9'
+2026-12-01 13:08:59.427 CET [24552] LOG:  duration: 5.775 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.427 CET [24552] DETAIL:  Parameters: $1 = '9'
+2026-12-01 13:08:59.427 CET [24552] LOG:  duration: 0.044 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.427 CET [24552] DETAIL:  Parameters: $1 = '10'
+2026-12-01 13:08:59.433 CET [24552] LOG:  duration: 5.742 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.433 CET [24552] DETAIL:  Parameters: $1 = '10'
+2026-12-01 13:08:59.433 CET [24552] LOG:  duration: 0.025 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.433 CET [24552] DETAIL:  Parameters: $1 = '11'
+2026-12-01 13:08:59.439 CET [24552] LOG:  duration: 5.635 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.439 CET [24552] DETAIL:  Parameters: $1 = '11'
+2026-12-01 13:08:59.439 CET [24552] LOG:  duration: 0.025 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.439 CET [24552] DETAIL:  Parameters: $1 = '12'
+2026-12-01 13:08:59.445 CET [24552] LOG:  duration: 5.708 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.445 CET [24552] DETAIL:  Parameters: $1 = '12'
+2026-12-01 13:08:59.445 CET [24552] LOG:  duration: 0.021 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.445 CET [24552] DETAIL:  Parameters: $1 = '13'
+2026-12-01 13:08:59.451 CET [24552] LOG:  duration: 5.576 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.451 CET [24552] DETAIL:  Parameters: $1 = '13'
+2026-12-01 13:08:59.451 CET [24552] LOG:  duration: 0.022 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.451 CET [24552] DETAIL:  Parameters: $1 = '14'
+2026-12-01 13:08:59.457 CET [24552] LOG:  duration: 5.723 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.457 CET [24552] DETAIL:  Parameters: $1 = '14'
+2026-12-01 13:08:59.457 CET [24552] LOG:  duration: 0.024 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.457 CET [24552] DETAIL:  Parameters: $1 = '15'
+2026-12-01 13:08:59.463 CET [24552] LOG:  duration: 5.654 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.463 CET [24552] DETAIL:  Parameters: $1 = '15'
+2026-12-01 13:08:59.463 CET [24552] LOG:  duration: 0.024 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.463 CET [24552] DETAIL:  Parameters: $1 = '16'
+2026-12-01 13:08:59.469 CET [24552] LOG:  duration: 5.723 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.469 CET [24552] DETAIL:  Parameters: $1 = '16'
+2026-12-01 13:08:59.469 CET [24552] LOG:  duration: 0.032 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.469 CET [24552] DETAIL:  Parameters: $1 = '17'
+2026-12-01 13:08:59.475 CET [24552] LOG:  duration: 5.646 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.475 CET [24552] DETAIL:  Parameters: $1 = '17'
+2026-12-01 13:08:59.476 CET [24552] LOG:  duration: 0.031 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.476 CET [24552] DETAIL:  Parameters: $1 = '18'
+2026-12-01 13:08:59.482 CET [24552] LOG:  duration: 6.294 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.482 CET [24552] DETAIL:  Parameters: $1 = '18'
+2026-12-01 13:08:59.482 CET [24552] LOG:  duration: 0.029 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.482 CET [24552] DETAIL:  Parameters: $1 = '19'
+2026-12-01 13:08:59.488 CET [24552] LOG:  duration: 5.766 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.488 CET [24552] DETAIL:  Parameters: $1 = '19'
+2026-12-01 13:08:59.488 CET [24552] LOG:  duration: 0.025 ms  bind stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.488 CET [24552] DETAIL:  Parameters: $1 = '20'
+2026-12-01 13:08:59.494 CET [24552] LOG:  duration: 5.718 ms  execute stmtcache_40a50a90663c2d1914bc5e8a35a63d85f76188316a15f6d6: SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.494 CET [24552] DETAIL:  Parameters: $1 = '20'
+2026-12-01 13:08:59.983 CET [44200] LOG:  duration: 0.355 ms  parse stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:59.983 CET [44200] LOG:  duration: 0.135 ms  bind stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:59.983 CET [44200] LOG:  duration: 0.020 ms  execute stmtcache_0322c3edbaeff11555562e271e693daa0dd533db58ea6e1c: SELECT current_setting('server_version_num')::int
+2026-12-01 13:08:59.984 CET [44200] LOG:  duration: 0.021 ms  statement: begin read only
+2026-12-01 13:08:59.984 CET [44200] LOG:  duration: 0.038 ms  statement: SET LOCAL statement_timeout = 2000
+2026-12-01 13:08:59.987 CET [44200] LOG:  duration: 1.852 ms  statement: EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN) SELECT count(*) FROM (SELECT id, title FROM posts WHERE author_id = $1) p
+2026-12-01 13:08:59.988 CET [44200] LOG:  duration: 0.377 ms  parse stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass
+2026-12-01 13:08:59.993 CET [44200] LOG:  duration: 4.785 ms  bind stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass
+2026-12-01 13:08:59.993 CET [44200] DETAIL:  Parameters: $1 = 'posts', $2 = 'author_id'
+2026-12-01 13:08:59.993 CET [44200] LOG:  duration: 0.111 ms  execute stmtcache_556e76b4fe31a06b8f30f696c9be9be6841c43c7051c16df: SELECT c.reltuples::float8,
+					EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+					        WHERE i.indrelid = c.oid AND a.attname = $2)
+					FROM pg_class c WHERE c.oid = $1::regclass

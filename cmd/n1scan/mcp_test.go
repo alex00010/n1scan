@@ -62,7 +62,7 @@ func TestMCPSession(t *testing.T) {
 		t.Errorf("initialize: %v", init)
 	}
 	tools := resps[1]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 2 {
+	if len(tools) != 3 {
 		t.Errorf("tools: %v", tools)
 	}
 	text := func(i int) (string, bool) {

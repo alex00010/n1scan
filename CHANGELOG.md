@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0 (2026-12-01)
+
+### Added
+- `n1scan logs FILE...`: finds N+1 queries in PostgreSQL server logs, for
+  staging and production where a proxy does not belong. Reads stderr (any
+  `log_line_prefix` with a timestamp and `%p` or `%c`), csvlog and jsonlog,
+  gzipped or not, from files or stdin; takes statements from
+  `log_min_duration_statement = 0` or `log_statement = 'all'` and bind
+  parameters from the DETAIL line. `--db` and `--user` filter, `--dsn` adds
+  index suggestions, and `--ci`, `--baseline`, `--report` and query budgets
+  work as with `run`. Multi-statement messages (`psql -c "a; b"`) count as
+  several statements. Checked against the real logs of the 13-client matrix
+  in all three formats and with both settings (`clients/logs-matrix.mjs`,
+  `clients/MATRIX-RESULTS-LOGS.md`), plus a fuzz target for the parser.
+- MCP tool `n1scan_logs`, and the skill tells agents when to use it.
+- The text summary of `n1scan logs` shows the time the log covered; live
+  findings print the time of the burst instead of the time they were printed.
+
 ## v0.5.0 (2026-12-01)
 
 ### Fixed

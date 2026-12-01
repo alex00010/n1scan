@@ -44,6 +44,11 @@ type Summary struct {
 	Queries int64
 	Conns   int64
 	Started time.Time
+	// EmptyHint replaces the "nothing measured" line when no query was seen
+	EmptyHint string
+	// Span, when set, is the time the queries covered (log time for n1scan
+	// logs) and replaces the wall-clock time in the text summary
+	Span time.Duration
 }
 
 // NewSummary returns an empty summary.
@@ -243,7 +248,7 @@ func (t *Text) Finding(f event.Finding) {
 		return
 	}
 	label, code := Label(f.Kind)
-	fmt.Fprintf(t.w, "%s %s conn %d: same query %d+ times in %s\n    %s\n", t.c(code, label), time.Now().Format("15:04:05"), f.ConnID, f.Count, Dur(f.Span), Short(f.FirstSQL, 200))
+	fmt.Fprintf(t.w, "%s %s conn %d: same query %d+ times in %s\n    %s\n", t.c(code, label), f.First.Format("15:04:05"), f.ConnID, f.Count, Dur(f.Span), Short(f.FirstSQL, 200))
 	if f.ParentSQL != "" {
 		fmt.Fprintf(t.w, "    %s %s\n", t.c("2", "after:"), Short(f.ParentSQL, 200))
 	}
@@ -273,14 +278,25 @@ func (t *Text) Suggestion(fp string, s *event.Suggestion) {
 	}
 }
 
+func (s *Summary) elapsed() time.Duration {
+	if s.Span > 0 {
+		return s.Span
+	}
+	return time.Since(s.Started)
+}
+
 // Summary prints the final report.
 func (t *Text) Summary(s *Summary) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	es := s.Entries()
-	fmt.Fprintf(t.w, "\n%s %s on %s in %s\n", t.c("1", "n1scan summary:"), plural(int(s.Queries), "query", "queries"), plural(int(s.Conns), "connection", "connections"), Dur(time.Since(s.Started)))
+	fmt.Fprintf(t.w, "\n%s %s on %s in %s\n", t.c("1", "n1scan summary:"), plural(int(s.Queries), "query", "queries"), plural(int(s.Conns), "connection", "connections"), Dur(s.elapsed()))
 	if s.Queries == 0 {
-		fmt.Fprintln(t.w, t.c("1;33", "  no queries went through the proxy: nothing was measured"))
+		msg := "no queries went through the proxy: nothing was measured"
+		if s.EmptyHint != "" {
+			msg = s.EmptyHint
+		}
+		fmt.Fprintln(t.w, t.c("1;33", "  "+msg))
 		return
 	}
 	if len(es) == 0 {

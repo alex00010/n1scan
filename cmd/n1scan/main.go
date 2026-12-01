@@ -33,6 +33,8 @@ Usage:
   n1scan [flags]                 run the proxy (live screen in a terminal)
   n1scan run [flags] -- CMD...   run CMD with $DATABASE_URL pointed at the proxy,
                                  print a report when it exits
+  n1scan logs [flags] FILE...    find N+1 queries in PostgreSQL server logs
+                                 (staging or production, no proxy needed)
   n1scan diff [flags] BASE HEAD  compare two reports written with --report
   n1scan demo                    see it work in seconds (simulated database)
   n1scan mcp                     MCP server over stdio for coding agents
@@ -75,6 +77,7 @@ type flags struct {
 	baseline, failOn, failKinds, configPath           string
 	cfg                                               *config.Config
 	allowGrowth                                       float64
+	logs                                              bool // n1scan logs: input is server logs, not the proxy
 }
 
 func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
@@ -127,6 +130,8 @@ func realMain(args []string) int {
 			return runCmd(args[1:])
 		case "diff":
 			return diffCmd(args[1:])
+		case "logs":
+			return logsCmd(args[1:])
 		case "demo":
 			return demoCmd(args[1:])
 		case "mcp":
@@ -139,7 +144,7 @@ func realMain(args []string) int {
 			return 0
 		}
 		if !strings.HasPrefix(args[0], "-") {
-			fmt.Fprintf(os.Stderr, "n1scan: unknown command %q (commands: run, diff, demo, mcp, version, help)\n", args[0])
+			fmt.Fprintf(os.Stderr, "n1scan: unknown command %q (commands: run, logs, diff, demo, mcp, version, help)\n", args[0])
 			return 2
 		}
 	}

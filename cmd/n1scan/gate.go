@@ -178,7 +178,7 @@ func finish(a *app.App, f *flags, command string, childCode *int, log io.Writer)
 	switch {
 	case f.baseline != "" && f.updateBaseline:
 		if doc.Queries == 0 {
-			fmt.Fprintln(log, "n1scan: not writing the baseline: no queries went through the proxy")
+			fmt.Fprintln(log, "n1scan: not writing the baseline: nothing was measured")
 			return 2
 		}
 		if err := doc.WriteFile(f.baseline); err != nil {
@@ -218,7 +218,12 @@ func finish(a *app.App, f *flags, command string, childCode *int, log io.Writer)
 			code = 1
 		}
 	}
-	if doc.Queries == 0 {
+	if doc.Queries == 0 && f.logs {
+		fmt.Fprintln(log, "n1scan: no statements found in the logs, so nothing was measured; the server needs log_min_duration_statement = 0 or log_statement = 'all' (see n1scan logs -h)")
+		if f.ci && code == 0 {
+			code = 2
+		}
+	} else if doc.Queries == 0 {
 		hint := "point your app at the proxy"
 		if f.envVar != "" {
 			hint = "does the command read the connection string from $" + f.envVar + "? (--env changes it)"
