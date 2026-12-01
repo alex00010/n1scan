@@ -1,0 +1,159 @@
+name: n1scan N+1 gate
+description: Run your tests through n1scan, a PostgreSQL proxy that finds N+1 queries, and fail the job only when a new one appears.
+author: alex00010
+branding:
+  icon: database
+  color: red
+
+inputs:
+  command:
+    description: Command that runs your tests or app, e.g. "npm test". It runs with the connection string variable pointed at n1scan.
+    required: true
+  env:
+    description: Environment variable holding the PostgreSQL connection string that n1scan rewrites.
+    default: DATABASE_URL
+  baseline:
+    description: Path to a baseline report. Findings already in it do not fail the job. If the file does not exist it is created from this run (commit it).
+    default: ""
+  fail-on:
+    description: With a baseline, what fails the job - new, worse (new or grown) or any.
+    default: new
+  fail-kinds:
+    description: Finding kinds that can fail the job (n+1, batchable, duplicate), comma-separated.
+    default: n+1
+  args:
+    description: Extra n1scan flags, e.g. "--threshold 10 --scope global".
+    default: ""
+  comment:
+    description: On pull requests, post the report as one comment that is updated on every run.
+    default: "true"
+  version:
+    description: n1scan release to download (e.g. v0.2.0), or "latest".
+    default: latest
+  binary:
+    description: Use this n1scan executable instead of downloading a release.
+    default: ""
+  github-token:
+    description: Token used to download the release and to post the comment.
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: n1scan's exit status (0 clean, 1 findings, 2 nothing measured or bad usage; a failing command's own status otherwise).
+    value: ${{ steps.run.outputs.exit-code }}
+  report:
+    description: Path of the JSON report.
+    value: ${{ steps.run.outputs.report }}
+  markdown:
+    description: Path of the Markdown report.
+    value: ${{ steps.run.outputs.markdown }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install n1scan
+      id: install
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        N1_VERSION: ${{ inputs.version }}
+        N1_BINARY: ${{ inputs.binary }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/n1scan-bin"
+        mkdir -p "$dir"
+        if [ -n "$N1_BINARY" ]; then
+          echo "bin=$(cd "$(dirname "$N1_BINARY")" && pwd)/$(basename "$N1_BINARY")" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        case "$RUNNER_OS" in
+          Linux) os=linux; ext=tar.gz ;;
+          macOS) os=darwin; ext=tar.gz ;;
+          Windows) os=windows; ext=zip ;;
+          *) echo "::error::unsupported runner OS $RUNNER_OS"; exit 1 ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "::error::unsupported runner architecture $RUNNER_ARCH"; exit 1 ;;
+        esac
+        tag=""
+        [ "$N1_VERSION" != "latest" ] && tag="$N1_VERSION"
+        cd "$dir"
+        gh release download $tag --repo alex00010/n1scan --clobber \
+          --pattern "n1scan_*_${os}_${arch}.${ext}" --pattern checksums.txt
+        archive=$(ls n1scan_*_"${os}_${arch}.${ext}")
+        want=$(grep " ${archive}\$" checksums.txt | cut -d' ' -f1)
+        if command -v sha256sum >/dev/null; then got=$(sha256sum "$archive" | cut -d' ' -f1); else got=$(shasum -a 256 "$archive" | cut -d' ' -f1); fi
+        if [ -z "$want" ] || [ "$want" != "$got" ]; then
+          echo "::error::checksum mismatch for $archive"; exit 1
+        fi
+        if [ "$ext" = zip ]; then
+          pwsh -NoProfile -Command "Expand-Archive -Force -Path '$archive' -DestinationPath ."
+          echo "bin=$dir/n1scan.exe" >> "$GITHUB_OUTPUT"
+        else
+          tar -xzf "$archive" n1scan
+          echo "bin=$dir/n1scan" >> "$GITHUB_OUTPUT"
+        fi
+        echo "installed $archive (sha256 $got)"
+
+    - name: Run the command through n1scan
+      id: run
+      shell: bash
+      env:
+        N1_BIN: ${{ steps.install.outputs.bin }}
+        N1_COMMAND: ${{ inputs.command }}
+        N1_ENV: ${{ inputs.env }}
+        N1_BASELINE: ${{ inputs.baseline }}
+        N1_FAIL_ON: ${{ inputs.fail-on }}
+        N1_FAIL_KINDS: ${{ inputs.fail-kinds }}
+        N1_ARGS: ${{ inputs.args }}
+      run: |
+        set -uo pipefail
+        out="$RUNNER_TEMP/n1scan-report"
+        mkdir -p "$out"
+        flags=(run --ci --env "$N1_ENV" --fail-on "$N1_FAIL_ON" --fail-kinds "$N1_FAIL_KINDS"
+               --report "$out/report.json" --report "$out/report.md")
+        if [ -n "$N1_BASELINE" ]; then
+          flags+=(--baseline "$N1_BASELINE")
+          if [ ! -f "$N1_BASELINE" ]; then
+            echo "::notice::$N1_BASELINE does not exist yet; writing it from this run. Commit it to accept the current findings."
+            flags+=(--update-baseline)
+          fi
+        fi
+        # shellcheck disable=SC2206
+        extra=($N1_ARGS)
+        "$N1_BIN" "${flags[@]}" "${extra[@]}" -- bash -c "$N1_COMMAND"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "report=$out/report.json" >> "$GITHUB_OUTPUT"
+        echo "markdown=$out/report.md" >> "$GITHUB_OUTPUT"
+        if [ -f "$out/report.md" ]; then cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+        exit 0
+
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        MD: ${{ steps.run.outputs.markdown }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -uo pipefail
+        [ -f "$MD" ] || exit 0
+        marker='<!-- n1scan-report -->'
+        id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | head -n1)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$MD" >/dev/null \
+            || echo "::warning::n1scan could not update its PR comment (the report is in the job summary)"
+        else
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$MD" >/dev/null \
+            || echo "::warning::n1scan could not comment on the PR; on forks or without 'pull-requests: write' the report is only in the job summary"
+        fi
+
+    - name: Result
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: exit "${CODE:-2}"

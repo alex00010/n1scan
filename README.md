@@ -5,48 +5,53 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
 
-**Find N+1 queries by watching your app's PostgreSQL traffic. One binary, no code changes, any language or ORM.**
+**Find N+1 queries by watching your app's PostgreSQL traffic, and fail CI only when a new one appears. One binary, no code changes, any language or ORM.**
 
-n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you, live, when the same query shape runs again and again with different values (the N+1 pattern). For each one it runs a read-only `EXPLAIN` and suggests the index that would make it cheap.
+n1scan is a small local proxy. Point your app at it instead of at Postgres; it forwards every byte unchanged and tells you when the same query shape runs again and again with different values (the N+1 pattern), which query ran just before the loop, and, from a read-only `EXPLAIN`, which index would make it cheap. Query values never appear in its output unless you ask for them.
 
-<!-- demo GIF: docs/demo.gif (see docs/demo/README.md) -->
 ![n1scan live screen](docs/demo.gif)
 
 ```text
 $ n1scan run -- npm run demo
-N+1 01:50:05 conn 1: same query 5+ times in 31.6ms
+N+1 01:55:25 conn 1: same query 5+ times in 42.2ms
     SELECT COUNT(*) AS "_count$_all" FROM (SELECT "public"."posts"."id" FROM "public"."posts" WHERE "public"."posts"."author_id" = $1 OFFSET $2) AS "sub"
-    after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE 1=1 ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
-    params: 1, 0 … 5, 0
+    after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+    values: 5 distinct so far (hidden; --show-values prints them)
     index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
     sequential scan on public.posts (~200000 rows) filtering on author_id, run once per repetition
-slow: 50 authors in 417 ms
+slow: 50 authors in 749 ms
 
-n1scan summary: 51 queries on 1 connections in 930.6ms
+n1scan summary: 51 queries on 1 connection in 1.44s
 
-  1. N+1  50 executions in 1 burst(s), largest 50, 252.2ms spent
-     select count(*) as "_count$_all" from(select "public"."posts"."id" from "public"."posts" where "public"."posts"."author_id" = ? offset ?) as "sub"
-     after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE 1=1 ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
+  1. N+1  50 executions in 1 burst(s), largest 50, 329.0ms spent
+     select count(*) as "_count$_all" from (select "public"."posts"."id" from "public"."posts" where "public"."posts"."author_id" = ? offset ?) as "sub"
+     after: SELECT "public"."authors"."id", "public"."authors"."name" FROM "public"."authors" WHERE ?=? ORDER BY "public"."authors"."id" ASC LIMIT $1 OFFSET $2
      index: CREATE INDEX CONCURRENTLY ON public.posts (author_id);
 ```
 
 `after:` is the statement that ran on the same connection just before the loop started, usually the "1" of the N+1: the query whose rows your code iterates over. It is the quickest way to find the loop in your code.
 
-That is real output from the [Prisma example](examples/prisma-blog): a loop of `prisma.post.count()` calls that looks harmless in code. With the suggested index the same endpoint went from ~370 ms to ~118 ms on a laptop; the real fix (`include: { _count: … }`) makes it one query.
+That is real output from the [Prisma example](examples/prisma-blog): a loop of `prisma.post.count()` calls that looks harmless in code. The fixed version (`include: { _count: … }`) is one query, and `n1scan diff` confirms it:
+
+```text
+$ n1scan run --report before.json -- npm run demo
+$ n1scan run --report after.json -- npm run demo:fast
+$ n1scan diff --allow-different-command before.json after.json
+n1scan diff: 0 new, 0 worse, 1 fixed, 0 unchanged; queries 51 -> 1
+  FIXED  N+1       50 -> 0 executions  select count(*) as "_count$_all" from (select ...
+```
 
 ## Why
 
 N+1 queries are individually fast, so slow-query logs and `auto_explain` never show them. ORM-specific detectors exist (Bullet for Rails, nplusone for Django, debug toolbars), but each one covers one framework and runs inside your process. APM tools catch them in production, after your users did.
 
-n1scan sits on the wire, so it works the same for Prisma, Drizzle, SQLAlchemy, Django, pgx, psycopg, raw SQL, or anything else that speaks the PostgreSQL protocol, and it can fail your CI build when a test suite introduces an N+1.
+n1scan sits on the wire, so it works the same for Prisma, Drizzle, SQLAlchemy, Django, pgx, psycopg, raw SQL, or anything else that speaks the PostgreSQL protocol. In CI it compares each run with a baseline, so a project that already has N+1 queries can adopt it today and only fail on the ones a pull request adds.
 
 ## Install
 
-Download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases), or with Go 1.25+:
-
-```sh
-go install github.com/alex00010/n1scan/cmd/n1scan@latest
-```
+- Download a binary for Linux, macOS or Windows from the [Releases page](https://github.com/alex00010/n1scan/releases).
+- `npx n1scan` or `uvx n1scan` (thin launchers that download the release binary and check its SHA-256).
+- With Go 1.25+: `go install github.com/alex00010/n1scan/cmd/n1scan@latest`
 
 ## Use
 
@@ -57,22 +62,17 @@ export DATABASE_URL=postgres://me:secret@localhost:5432/app
 n1scan run -- npm test          # or: pytest, go test ./..., rails test, ...
 ```
 
-`run` starts the proxy, rewrites `$DATABASE_URL` for the child process so it connects through n1scan, and prints a report when the command exits. Use `--env NAME` if your app reads another variable.
+`run` starts the proxy, rewrites `$DATABASE_URL` for the child process so it connects through n1scan, and prints a report when the command exits. Use `--env NAME` if your app reads another variable. The same connection string is used for the read-only `EXPLAIN` behind index suggestions. If the command never connects through the proxy, n1scan says so instead of reporting a clean run.
 
-### In CI
-
-```sh
-n1scan run --ci -- npm test
-```
-
-Exits with status 1 when an N+1 pattern was found (and the command itself succeeded). Add `--json` for machine-readable output.
-
-A minimal GitHub Actions workflow with a Postgres service, installed from source, looks like this:
+### In CI: the GitHub Action
 
 ```yaml
 name: n1scan
-
 on: [pull_request]
+
+permissions:
+  contents: read
+  pull-requests: write   # for the PR comment; without it the report goes to the job summary
 
 jobs:
   n1scan:
@@ -89,16 +89,40 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/app?sslmode=disable
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - run: npm ci
+      - uses: alex00010/n1scan@v0.2.0
         with:
-          go-version: '1.25'
-      - name: Install n1scan
-        run: go install github.com/alex00010/n1scan/cmd/n1scan@latest
-      - name: Run the suite under n1scan
-        run: n1scan run --ci -- npm test
+          command: npm test
+          baseline: n1scan.baseline.json
 ```
 
-`run` rewrites `$DATABASE_URL` for the child process and also uses it for the read-only `EXPLAIN` that produces index suggestions, so no `--dsn` is needed here. Point the app at another variable with `--env NAME`.
+The action downloads the release binary for the runner (Linux, macOS or Windows), checks it against the release's `checksums.txt`, runs the command through n1scan, writes the report to the job summary and keeps one comment on the pull request up to date. On the first run the baseline file does not exist, so it is written from that run: commit it, and from then on only findings that are not in it fail the job. Inputs: `command`, `baseline`, `env`, `fail-on`, `fail-kinds`, `args`, `comment`, `version`, `binary`.
+
+### In CI: any other system
+
+```sh
+# fail on any N+1
+n1scan run --ci -- npm test
+# accept today's findings once (commit the file)
+n1scan run --ci --baseline n1scan.baseline.json --update-baseline -- npm test
+# from then on, fail only on new ones; n1scan.md is ready for a PR comment
+n1scan run --ci --baseline n1scan.baseline.json --report n1scan.md -- npm test
+```
+
+Exit status: `0` clean; `1` an N+1 was found (with `--baseline`, one that is not in the baseline); `2` bad usage, or with `--ci` the command never connected through n1scan, so nothing was measured. If the command itself fails, its own exit status is returned unchanged.
+
+Findings have a stable `id` derived from the normalised query, so a baseline survives reruns, data changes and refactors that do not change the SQL. `--fail-on worse` also fails when a known N+1's largest burst grows by more than `--allow-growth` percent (default 20). Only `n+1` findings fail by default; `--fail-kinds n+1,batchable` adds write loops.
+
+### Verify a fix (you or your coding agent)
+
+```sh
+n1scan run --report before.json -- npm test
+# change the code
+n1scan run --report after.json -- npm test
+n1scan diff before.json after.json            # --format md or json for agents and PR comments
+```
+
+`diff` exits `0` when nothing new appeared, `1` when the change added a finding, and `2` when the comparison proves nothing: the second run captured no queries, the commands differ, or the command failed. The skill in [`skills/n1scan`](skills/n1scan/SKILL.md) teaches coding agents (Claude Code, Codex, Cursor and others that read `SKILL.md`) this before/after loop, and tells them never to raise thresholds or edit the baseline to get a green check. Copy the folder into `.claude/skills/` or `.agents/skills/` in your project.
 
 ### Live screen
 
@@ -107,7 +131,15 @@ n1scan --dsn postgres://me:secret@localhost:5432/app
 # then point the app at 127.0.0.1:5433 with sslmode=disable
 ```
 
-The live screen shows findings (worst first), the selected finding's first/last parameters and index suggestion, and a stream of recent queries with latency bars. `q` quits, `p` pauses, `c` clears. Without a terminal (or with `--log`) it prints plain lines instead.
+The live screen shows findings (worst first), the selected finding's index suggestion, and a stream of recent queries with latency bars. `q` quits, `p` pauses, `c` clears. Without a terminal (or with `--log`) it prints plain lines instead.
+
+### What it reports
+
+| Kind | Meaning | Fails `--ci` by default |
+|---|---|---|
+| `n+1` | one read query shape, run `--threshold` times in a burst with different values | yes |
+| `batchable` | one INSERT/UPDATE/DELETE per row in a loop: use a multi-row INSERT, `unnest` or `COPY` | no |
+| `duplicate` | the same query with the same values, again and again (only with `--duplicates`) | no |
 
 ### Options
 
@@ -124,18 +156,25 @@ The live screen shows findings (worst first), the selected finding's first/last 
 | `--ignore` | | regexp on the normalised query; repeatable |
 | `--min-rows` | `1000` | only suggest indexes on tables at least this big |
 | `--no-explain` | off | never run EXPLAIN |
+| `--show-values` | off | print literal values and query parameters (hidden by default) |
 | `--json` / `--json-queries` | off | JSON lines on stdout (findings, suggestions, summary; optionally every query) |
-| `--ci` | off | exit 1 if any N+1 was found |
+| `--report FILE` | | write a report when done: `.md` gives Markdown for PR comments, anything else the JSON document (`n1scan/report/v1`); repeatable |
+| `--ci` | off | exit 1 when an N+1 was found, 2 when nothing was measured |
+| `--baseline FILE` | | compare with an earlier report; with `--ci` only new findings fail |
+| `--update-baseline` | off | write `--baseline` from this run instead of comparing |
+| `--fail-on` | `new` | with a baseline: `new`, `worse` (new or grown) or `any` |
+| `--fail-kinds` | `n+1` | kinds that can fail: `n+1`, `batchable`, `duplicate` |
+| `--allow-growth` | `20` | percent a known finding's largest burst may grow before it is `worse` |
 
 ## How it works
 
 1. **Proxy.** n1scan answers the client's SSL request with "no", so local clients talk plain text to it, and opens its own connection to the server (with TLS if the server wants it). Every message is forwarded unchanged; decoding happens on a copy. If decoding ever fails, the connection falls back to raw byte copying: n1scan should never be the reason a query fails.
 2. **Protocol tracking.** Simple queries (`Q`, split at top-level semicolons) and the extended protocol (`Parse`/`Bind`/`Execute`/`Sync`, including pipelining and errors in the middle of a pipeline) are matched with the server's `CommandComplete`/`ErrorResponse`/`ReadyForQuery` to get each statement's text, parameters and duration.
-3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = 42` get the same fingerprint.
-4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
+3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = -42` get the same fingerprint. The format is versioned (`fingerprint_version` in reports) and frozen: a change that alters fingerprints bumps the version, and `diff` refuses to compare across versions instead of reporting everything as new.
+4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too, and a `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one. The statement that ran on that connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), is reported as its parent.
 5. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE, GENERIC_PLAN)` (PostgreSQL 16+ for parameterised queries; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion.
 
-Overhead measured with `pgbench -S` on a Windows laptop, server and proxy on the same machine: about +0.03 ms per query for one client (0.035 → 0.067 ms), zero failed transactions in simple, extended and prepared modes.
+Overhead measured with `pgbench -S` on a Windows laptop, server and proxy on the same machine: about +30 µs per query for one client (0.035 → 0.067 ms), zero failed transactions in simple, extended and prepared modes. Most of that is the extra loopback hop; a query over a real network takes 1-5 ms.
 
 ## Tested clients
 
@@ -149,26 +188,31 @@ Run it yourself: `node clients/matrix.mjs` (see [CONTRIBUTING.md](CONTRIBUTING.m
 
 ## Compared with
 
-| | Works for any stack | No code changes | Finds N+1 | Suggests index | Local / CI |
-|---|---|---|---|---|---|
-| **n1scan** | yes (wire protocol) | yes | yes | yes | yes |
-| ORM-specific detectors (Bullet, nplusone, debug toolbars) | one framework each | add a library | yes | no | yes |
-| `pg_stat_statements` | yes | server extension | shows totals, not bursts | no | server-wide |
-| `auto_explain` / slow-query log | yes | server config | no (each query is fast) | no | server-wide |
-| APM N+1 detection | per-language SDK | add an SDK | yes | varies | production |
+| | Works for any stack | No code changes | Finds N+1 | Suggests index | CI baseline / diff | Windows |
+|---|---|---|---|---|---|---|
+| **n1scan** | yes (PostgreSQL wire) | yes | yes, with the parent query | yes | yes, plus a GitHub Action | yes |
+| [sql-tap](https://github.com/proto-tap/sql-tap) | yes (PostgreSQL, MySQL, TiDB wire) | yes | yes | no | `diff` of reports | no |
+| ORM-specific detectors (Bullet, nplusone, debug toolbars) | one framework each | add a library | yes | no | varies | yes |
+| `pg_stat_statements` | yes | server extension | shows totals, not bursts | no | no | yes |
+| `auto_explain` / slow-query log | yes | server config | no (each query is fast) | no | no | yes |
+| APM N+1 detection | per-language SDK | add an SDK | yes | varies | no | yes |
 
-## Limitations (honest list)
+sql-tap is the closest tool: also a wire proxy, with MySQL and TiDB support and a live web UI, which n1scan does not have. A side-by-side run on nine query patterns, with the script and the cases where each tool wins or fails, is in [bench/vs-sql-tap](bench/vs-sql-tap/README.md).
+
+## Limitations
 
 - PostgreSQL only (MySQL is a wanted contribution).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
 - Index suggestions only cover sequential scans with simple column filters; expressions such as `lower(email) = $1` are skipped.
 - Parameterised queries are explained with `GENERIC_PLAN`, which needs PostgreSQL 16 or newer.
-- Batched queries spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
+- Loops spread over many pooled connections are grouped per connection by default; use `--scope global` if your app's loop hops between connections.
+- Detection is by timing and repetition. Independent lookups running in parallel can look like an N+1, and a loop that pauses longer than `--gap` between iterations is missed ([benchmark](bench/vs-sql-tap/README.md)).
+- Redaction hides string, number and dollar-quoted literals, bound parameters and quoted parts of server errors. Identifiers and comments (such as sqlcommenter tags) are kept.
 
 ## Security
 
-n1scan sees every query and parameter, so by default it refuses to listen on anything but loopback. `EXPLAIN` runs in a read-only transaction with a timeout and only for single `SELECT`/`WITH` statements without data-modifying parts. Nothing is sent anywhere; there is no telemetry.
+n1scan sees every query and parameter, so by default it refuses to listen on anything but loopback, and it replaces literal values and bound parameters with `?` before anything is printed or written to a report (`--show-values` turns that off for local debugging). `EXPLAIN` runs in a read-only transaction with a timeout and only for single `SELECT`/`WITH` statements without data-modifying parts. Nothing is sent anywhere; there is no telemetry.
 
 ## Contributing
 
