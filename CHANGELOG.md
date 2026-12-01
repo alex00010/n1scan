@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 (2026-12-01)
 
 ### Added
 - Slow queries: every read or write query shape with an execution of

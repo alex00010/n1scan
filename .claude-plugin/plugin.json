@@ -1,6 +1,6 @@
 {
   "name": "n1scan",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Find the N+1 queries in an app that uses PostgreSQL, fix them, and prove the fix by measuring the real queries before and after.",
   "author": {
     "name": "alex00010"
