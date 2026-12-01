@@ -108,3 +108,17 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go build ./cmd/n1scan
+      - name: Action on this OS (no database, so nothing is measured)
+        id: act
+        continue-on-error: true
+        uses: ./
+        env:
+          DATABASE_URL: postgres://nobody:none@127.0.0.1:5432/none
+        with:
+          binary: ${{ runner.os == 'Windows' && './n1scan.exe' || './n1scan' }}
+          command: echo hello
+          args: --threshold 5
+          comment: "false"
+      - name: Check the action ran and exited 2
+        shell: bash
+        run: test "${{ steps.act.outputs.exit-code }}" = "2"

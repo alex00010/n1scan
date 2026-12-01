@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - uses: alex00010/n1scan@v0.2.0
+      - uses: alex00010/n1scan@v0.2.1
         with:
           command: npm test
           baseline: n1scan.baseline.json

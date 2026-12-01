@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.1 (2026-12-01)
+
+### Fixed
+- GitHub Action on macOS runners: the run step stopped before recording the
+  exit status (bash 3.2 rejects an empty array under `set -u`). CI now runs
+  the action on Windows and macOS too.
+
 ## v0.2.0 (2026-12-01)
 
 The CI gate release: adopt n1scan in a project that already has N+1 queries

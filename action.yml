@@ -122,8 +122,9 @@ runs:
           fi
         fi
         # shellcheck disable=SC2206
-        extra=($N1_ARGS)
-        "$N1_BIN" "${flags[@]}" "${extra[@]}" -- bash -c "$N1_COMMAND"
+        flags+=($N1_ARGS)
+        # macOS runners ship bash 3.2: no empty arrays under set -u
+        "$N1_BIN" "${flags[@]}" -- bash -c "$N1_COMMAND"
         code=$?
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         echo "report=$out/report.json" >> "$GITHUB_OUTPUT"
