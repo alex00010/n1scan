@@ -15,6 +15,12 @@
   pull request (`clients/compat-db.sh`).
 - README: "Tested databases".
 
+### Fixed
+- Index suggestions were skipped for a table whose row estimate was stale:
+  on PostgreSQL 13 and earlier a never-analyzed table reports 0 rows (not
+  -1), and CockroachDB's first statistics are taken while a table is empty.
+  n1scan now counts up to `--min-rows` rows whenever the estimate is under it.
+
 ## v0.7.0 (2026-12-01)
 
 ### Added
