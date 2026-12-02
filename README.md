@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/alex00010/n1scan)](https://github.com/alex00010/n1scan/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/alex00010/n1scan/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/alex00010/n1scan/labels/good%20first%20issue)
+[![n1scan MCP server](https://glama.ai/mcp/servers/alex00010/n1scan/badges/score.svg)](https://glama.ai/mcp/servers/alex00010/n1scan)
 
 **Find N+1 queries by watching your app's PostgreSQL, CockroachDB or YugabyteDB traffic (or the server logs you already have), prove which query caused each loop, and fail CI only when a new one appears. Slow queries too, with the index that would fix them. One binary, no code changes, any language or ORM.**
 
