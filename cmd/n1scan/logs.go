@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alex00010/n1scan/internal/app"
+	"github.com/alex00010/n1scan/internal/detect"
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/pglog"
 	"github.com/alex00010/n1scan/internal/report"
@@ -57,6 +58,7 @@ func logsCmd(args []string) int {
 	fs := flag.NewFlagSet("n1scan logs", flag.ContinueOnError)
 	fs.IntVar(&f.threshold, "threshold", 5, "repetitions of one query shape that count as N+1")
 	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst (at least 1.1s when the log has whole-second timestamps)")
+	fs.DurationVar(&f.idleGap, "idle-gap", detect.DefaultIdleGap, "a session idle this long is between two requests: its bursts end (0 turns it off; at least 2.1s with whole-second timestamps)")
 	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per session (conn) or across all sessions (global)")
 	fs.DurationVar(&f.slow, "slow", 100*time.Millisecond, "report query shapes with a logged duration at least this long (0 turns it off)")
 	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
@@ -149,6 +151,11 @@ func logsCmd(args []string) int {
 	if head, _ := ins[0].r.Peek(64 << 10); pglog.WholeSeconds(head) && opts.Gap < 1100*time.Millisecond {
 		opts.Gap = 1100 * time.Millisecond
 		io.WriteString(os.Stderr, "n1scan logs: timestamps have whole seconds only (%t); grouping with --gap 1.1s. Use %m in log_line_prefix for finer grouping.\n")
+	}
+	if head, _ := ins[0].r.Peek(64 << 10); pglog.WholeSeconds(head) && opts.IdleGap > 0 && opts.IdleGap < 2100*time.Millisecond {
+		// a timestamp can be off by up to a second: never split a session
+		// on a pause that rounding made up
+		opts.IdleGap = 2100 * time.Millisecond
 	}
 
 	p := printer{batch: true}

@@ -482,3 +482,145 @@ func TestCanBeSlow(t *testing.T) {
 		}
 	}
 }
+
+// railsTags are the default Rails query-log tags (no request id, no trace).
+func railsTags(controller, action string) map[string]string {
+	return map[string]string{"application": "shop", "controller": controller, "action": action}
+}
+
+func finals(fs []event.Finding) []event.Finding {
+	var out []event.Finding
+	for _, f := range fs {
+		if f.Final {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// One Rails request on a pooled connection: the reports page, then one
+// users lookup per report, values from the reports query's rows.
+func reportsRequest(d *Detector, at time.Time, n int, tags map[string]string) time.Time {
+	parent := q(1, `SELECT "reports".* FROM "reports" ORDER BY "reports"."id" DESC LIMIT $1`, 0, at)
+	parent.Tags = tags
+	parent.Sample = &lineage.Sample{Names: []string{"target_account_id"}}
+	for i := 1; i <= n; i++ {
+		parent.Sample.AddRow([][]byte{[]byte(strconv.Itoa(i))})
+	}
+	d.Observe(parent)
+	for i := 1; i <= n; i++ {
+		at = at.Add(3 * time.Millisecond)
+		c := q(1, `SELECT "users".* FROM "users" WHERE "users"."account_id" = $1 LIMIT $2`, uint64(i), at)
+		c.Tags = tags
+		c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i)), lineage.HashString("1")}
+		d.Observe(c)
+	}
+	return at
+}
+
+func TestSamePageTwiceOnOneConnectionIsTwoBursts(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	tags := railsTags("reports", "index")
+	at := reportsRequest(d, t0, 40, tags)
+	// the same page again 400 ms later on the same pooled connection: longer
+	// than --gap, shorter than the idle gap, and every value is in the first
+	// request's parent rows, so lineage alone would carry the burst on
+	reportsRequest(d, at.Add(400*time.Millisecond), 40, tags)
+	d.Flush()
+	fs := finals(r.fs)
+	if len(fs) != 2 || fs[0].Count != 40 || fs[1].Count != 40 {
+		t.Fatalf("want two bursts of 40, got %+v", fs)
+	}
+	for _, f := range fs {
+		if f.Kind != event.KindNPlusOne || f.Lineage == nil || f.Route != "reports#index" {
+			t.Errorf("finding %+v", f)
+		}
+	}
+}
+
+func TestRouteChangeOnConnectionEndsBursts(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	at := t0
+	for i, route := range [][2]string{{"reports", "index"}, {"statuses", "show"}} {
+		for j := 0; j < 6; j++ {
+			at = at.Add(2 * time.Millisecond)
+			c := q(1, "SELECT * FROM users WHERE id = $1", uint64(i*10+j), at)
+			c.Tags = railsTags(route[0], route[1])
+			d.Observe(c)
+		}
+	}
+	d.Flush()
+	fs := finals(r.fs)
+	if len(fs) != 2 || fs[0].Count != 6 || fs[1].Count != 6 || fs[0].Route == fs[1].Route {
+		t.Fatalf("want one burst of 6 per route, got %+v", fs)
+	}
+}
+
+func TestIdleConnectionEndsBursts(t *testing.T) {
+	run := func(idle time.Duration) []event.Finding {
+		r := &rec{}
+		d := New(Config{IdleGap: idle}, r.add)
+		at := reportsRequest(d, t0, 6, nil)
+		// a later request repeats the lookups with ids it got elsewhere (a
+		// cache): the parent does not run again, the connection was idle
+		for i := 1; i <= 6; i++ {
+			at = at.Add(3 * time.Millisecond)
+			if i == 1 {
+				at = at.Add(1500 * time.Millisecond)
+			}
+			c := q(1, `SELECT "users".* FROM "users" WHERE "users"."account_id" = $1 LIMIT $2`, uint64(i), at)
+			c.ParamHashes = []uint64{lineage.HashString(strconv.Itoa(i)), lineage.HashString("1")}
+			d.Observe(c)
+		}
+		d.Flush()
+		return finals(r.fs)
+	}
+	if fs := run(0); len(fs) != 2 || fs[0].Count != 6 || fs[1].Count != 6 {
+		t.Fatalf("default idle gap: want two bursts of 6, got %+v", fs)
+	}
+	if fs := run(-1); len(fs) != 1 || fs[0].Count != 12 {
+		t.Fatalf("idle gap off: want one burst of 12, got %+v", fs)
+	}
+}
+
+func TestOneRequestKeepsItsBurstAcrossUntaggedStatements(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	tags := railsTags("reports", "index")
+	at := t0
+	for i := 0; i < 10; i++ {
+		at = at.Add(4 * time.Millisecond)
+		c := q(1, "SELECT * FROM users WHERE id = $1", uint64(i), at)
+		c.Tags = tags
+		d.Observe(c)
+		// statements without tags (BEGIN, a clock read) are not a new request
+		d.Observe(q(1, "SELECT now()", 0, at.Add(time.Millisecond)))
+		d.Observe(q(1, "BEGIN", 0, at.Add(2*time.Millisecond)))
+	}
+	d.Flush()
+	fs := finals(r.fs)
+	if len(fs) != 1 || fs[0].Count != 10 || fs[0].Fingerprint != "select * from users where id = ?" {
+		t.Fatalf("want one burst of 10, got %+v", fs)
+	}
+}
+
+func TestRequestIDTagGroupsPerRequest(t *testing.T) {
+	r := &rec{}
+	d := New(Config{}, r.add)
+	at := t0
+	for req := 0; req < 2; req++ {
+		for j := 0; j < 6; j++ {
+			at = at.Add(2 * time.Millisecond)
+			c := q(1, "SELECT * FROM users WHERE id = $1", uint64(req*10+j), at)
+			c.Tags = map[string]string{"controller": "reports", "action": "index", "request_id": "req-" + strconv.Itoa(req)}
+			d.Observe(c)
+		}
+	}
+	d.Flush()
+	fs := finals(r.fs)
+	if len(fs) != 2 || fs[0].Count != 6 || fs[1].Count != 6 {
+		t.Fatalf("want one burst of 6 per request id, got %+v", fs)
+	}
+}

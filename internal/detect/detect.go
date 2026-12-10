@@ -34,7 +34,15 @@ type Config struct {
 	// A burst is not closed by Sweep while its connection is busy, so loops of
 	// slow statements (each longer than Gap) are still seen as one burst.
 	Busy func(conn int64) bool
+	// IdleGap ends every open burst of a connection (per-connection scope,
+	// without request tags) when the connection ran no statement at all for
+	// longer than this: a pooled connection that went quiet is between two
+	// requests. Default 1s; negative turns it off.
+	IdleGap time.Duration
 }
+
+// DefaultIdleGap is the default Config.IdleGap.
+const DefaultIdleGap = time.Second
 
 type key struct {
 	conn  int64
@@ -54,6 +62,8 @@ type burst struct {
 	// whose values are in the same column continue the burst after a pause
 	cand               *lineage.Sample
 	candParam, candCol int
+	candFP             string          // fingerprint of the statement cand came from
+	candConn           int64           // and its connection
 	concurrent         bool            // overlapped the same query on another connection
 	prevSample         *lineage.Sample // rows of the previous execution
 	chained            int             // executions whose values came from the previous one's rows
@@ -72,7 +82,14 @@ type Detector struct {
 	recent map[int64][]recentQ // last statements per connection, newest last
 	pool   []recentQ           // last row-bearing statements on any connection, newest last
 	active map[string][]span   // last executions per fingerprint, any connection
+	conns  map[int64]*connState
 	nextID int64
+}
+
+// connState is what the detector knows about a connection's last request.
+type connState struct {
+	lastEnd time.Time // end of the last statement, of any kind
+	route   string    // route tags of the last tagged statement
 }
 
 type span struct {
@@ -91,6 +108,7 @@ const lineageGap = 10 * time.Second
 type recentQ struct {
 	fp, sql string
 	sample  *lineage.Sample
+	conn    int64
 }
 
 const recentKeep = 8
@@ -111,7 +129,11 @@ func New(cfg Config, notify func(event.Finding)) *Detector {
 	if cfg.Scope == "" {
 		cfg.Scope = ScopeConn
 	}
-	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}, recent: map[int64][]recentQ{}, active: map[string][]span{}}
+	if cfg.IdleGap == 0 {
+		cfg.IdleGap = DefaultIdleGap
+	}
+	return &Detector{cfg: cfg, notify: notify, bursts: map[key]*burst{}, recent: map[int64][]recentQ{},
+		active: map[string][]span{}, conns: map[int64]*connState{}}
 }
 
 var skipFirstWord = map[string]bool{
@@ -148,17 +170,27 @@ func (d *Detector) Interesting(fp string) bool {
 
 // Observe feeds one completed execution.
 func (d *Detector) Observe(q event.Query) {
-	if q.Tag == "ROLLBACK" && d.cfg.Scope != ScopeGlobal {
-		// test frameworks roll back after every test: a burst never spans one
-		d.closeConn(q.ConnID)
-		return
+	route := fingerprint.Route(q.Tags)
+	if d.cfg.Scope != ScopeGlobal {
+		d.mu.Lock()
+		out := d.requestLocked(q, route)
+		if q.Tag == "ROLLBACK" {
+			// test frameworks roll back after every test: a burst never spans one
+			out = append(out, d.closeConnLocked(q.ConnID)...)
+		}
+		d.mu.Unlock()
+		d.send(out)
+		if q.Tag == "ROLLBACK" {
+			return
+		}
 	}
 	if !d.Interesting(q.Fingerprint) {
 		return
 	}
 	k := key{fp: q.Fingerprint}
-	if t := fingerprint.TraceID(q.Tags); t != "" {
-		// sqlcommenter traceparent: group by request instead of connection
+	if t := fingerprint.RequestKey(q.Tags); t != "" {
+		// sqlcommenter traceparent or a request id tag: group by request
+		// instead of connection
 		k.trace = t
 	} else if d.cfg.Scope != ScopeGlobal {
 		k.conn = q.ConnID
@@ -182,9 +214,10 @@ func (d *Detector) Observe(q event.Query) {
 			Fingerprint: q.Fingerprint,
 			FirstSQL:    q.SQL,
 			RawSQL:      q.RawSQL,
+			Database:    q.Database,
 			FirstParams: q.Params,
 			First:       q.Start,
-			Route:       fingerprint.Route(q.Tags),
+			Route:       route,
 			Source:      fingerprint.Source(q.Tags),
 		}
 		b.trace = k.trace
@@ -330,7 +363,7 @@ func (d *Detector) remember(q event.Query) {
 		}
 		return
 	}
-	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL, sample: q.Sample})
+	rs = append(rs, recentQ{fp: q.Fingerprint, sql: q.SQL, sample: q.Sample, conn: q.ConnID})
 	if q.Sample != nil {
 		d.pool = append(d.pool, rs[len(rs)-1])
 		if len(d.pool) > poolKeep {
@@ -347,7 +380,53 @@ func (d *Detector) remember(q event.Query) {
 func (d *Detector) Forget(conn int64) {
 	d.mu.Lock()
 	delete(d.recent, conn)
+	delete(d.conns, conn)
 	d.mu.Unlock()
+}
+
+// requestLocked notes one statement on a connection and, when it starts a
+// new request there, closes the connection's open bursts. Without a request
+// id in the tags, a pooled connection serves request after request, and the
+// same loop in two requests would otherwise add up to one burst. A new
+// request is recognised when the connection was idle for longer than
+// IdleGap, or when the route tags (controller#action, route, job) changed.
+func (d *Detector) requestLocked(q event.Query, route string) []event.Finding {
+	c := d.conns[q.ConnID]
+	if c == nil {
+		c = &connState{}
+		d.conns[q.ConnID] = c
+	}
+	boundary := false
+	if !c.lastEnd.IsZero() {
+		boundary = d.cfg.IdleGap > 0 && q.Start.Sub(c.lastEnd) > d.cfg.IdleGap ||
+			route != "" && c.route != "" && route != c.route
+	}
+	if end := q.Start.Add(q.Duration); end.After(c.lastEnd) {
+		c.lastEnd = end
+	}
+	if route != "" {
+		c.route = route
+	}
+	if !boundary || q.ConnID == 0 { // 0 is the key of traced and global bursts
+		return nil
+	}
+	return d.closeConnLocked(q.ConnID)
+}
+
+// parentRanLocked reports whether the statement a burst's values came from
+// ran again after the burst began, on its connection or the burst's: the
+// loop's source was read anew, so a later repetition belongs to a new loop
+// (typically the same page requested again), not to a paced one.
+func (d *Detector) parentRanLocked(b *burst) bool {
+	if b.candFP == "" {
+		return false
+	}
+	for _, s := range d.active[b.candFP] {
+		if (s.conn == b.candConn || s.conn == b.lastConn) && s.start.After(b.f.First) {
+			return true
+		}
+	}
+	return false
 }
 
 func kindOf(fp string, distinct int) string {
@@ -439,6 +518,7 @@ func (d *Detector) findCandidate(b *burst, hashes []uint64) {
 				for c := range r.sample.Cols {
 					if r.sample.Has(c, h) {
 						b.cand, b.candParam, b.candCol = r.sample, p, c
+						b.candFP, b.candConn = r.fp, r.conn
 						return true
 					}
 				}
@@ -453,9 +533,13 @@ func (d *Detector) findCandidate(b *burst, hashes []uint64) {
 
 // continues reports whether q carries on a burst after a pause longer than
 // the gap: its value comes from the same parent column as the loop's first
-// values, and the pause is under lineageGap.
+// values, the pause is under lineageGap, and that parent did not run again
+// in the meantime (a new parent result starts a new loop).
 func (d *Detector) continues(b *burst, q event.Query) bool {
 	if b.cand == nil || q.Start.Sub(b.lastEnd) > lineageGap || b.candParam >= len(q.ParamHashes) {
+		return false
+	}
+	if d.parentRanLocked(b) {
 		return false
 	}
 	return b.cand.Has(b.candCol, q.ParamHashes[b.candParam])
@@ -492,9 +576,8 @@ func IsWrite(fp string) bool {
 	return false
 }
 
-// closeConn closes the bursts of one connection.
-func (d *Detector) closeConn(conn int64) {
-	d.mu.Lock()
+// closeConnLocked closes the per-connection bursts of one connection.
+func (d *Detector) closeConnLocked(conn int64) []event.Finding {
 	var out []event.Finding
 	for k, b := range d.bursts {
 		if k.conn == conn {
@@ -503,8 +586,7 @@ func (d *Detector) closeConn(conn int64) {
 			}
 		}
 	}
-	d.mu.Unlock()
-	d.send(out)
+	return out
 }
 
 func (d *Detector) closeLocked(k key, b *burst) (event.Finding, bool) {
@@ -556,7 +638,7 @@ func (d *Detector) sweep(now time.Time, force bool) {
 		if !force && d.cfg.Busy != nil && quiet < maxHold && d.cfg.Busy(b.lastConn) {
 			continue
 		}
-		if force || (quiet > d.cfg.Gap && (b.cand == nil || quiet > lineageGap)) {
+		if force || (quiet > d.cfg.Gap && (b.cand == nil || quiet > lineageGap || d.parentRanLocked(b) || d.idleLocked(k.conn, now))) {
 			if f, ok := d.closeLocked(k, b); ok {
 				out = append(out, f)
 			}
@@ -564,6 +646,16 @@ func (d *Detector) sweep(now time.Time, force bool) {
 	}
 	d.mu.Unlock()
 	d.send(out)
+}
+
+// idleLocked reports whether a connection (of a per-connection burst) has
+// run nothing for longer than IdleGap.
+func (d *Detector) idleLocked(conn int64, now time.Time) bool {
+	if conn == 0 || d.cfg.IdleGap <= 0 {
+		return false
+	}
+	c := d.conns[conn]
+	return c != nil && now.Sub(c.lastEnd) > d.cfg.IdleGap
 }
 
 // Flush closes every open burst.

@@ -131,9 +131,30 @@ func TraceID(tags map[string]string) string {
 	return parts[1]
 }
 
+// RequestKey returns what identifies the request (or job) a statement ran
+// for: the trace id of a W3C traceparent, else a request or job id tag (such
+// as Rails query_log_tags request_id / job_id). It returns "" when the tags
+// carry none.
+func RequestKey(tags map[string]string) string {
+	if t := TraceID(tags); t != "" {
+		return t
+	}
+	for _, k := range []string{"request_id", "request.id", "requestid", "x_request_id"} {
+		if v := tags[k]; v != "" {
+			return "request:" + v
+		}
+	}
+	if v := tags["job_id"]; v != "" {
+		return "job:" + v
+	}
+	return ""
+}
+
 // Route returns where in the application a statement came from, from the
 // usual tag names: the HTTP route, else controller#action, else a job or
-// test name.
+// test name. A namespaced controller (Rails :namespaced_controller,
+// Marginalia :controller_with_namespace) wins over the bare controller name,
+// so admin/reports#index and api/v1/admin/reports#index stay apart.
 func Route(tags map[string]string) string {
 	if tags == nil {
 		return ""
@@ -144,13 +165,20 @@ func Route(tags map[string]string) string {
 		}
 		return r
 	}
-	if c := tags["controller"]; c != "" {
+	c := tags["namespaced_controller"]
+	if c == "" {
+		c = tags["controller_with_namespace"]
+	}
+	if c == "" {
+		c = tags["controller"]
+	}
+	if c != "" {
 		if a := tags["action"]; a != "" {
 			return c + "#" + a
 		}
 		return c
 	}
-	for _, k := range []string{"job", "n1scan_scope", "test", "endpoint"} {
+	for _, k := range []string{"job", "sidekiq_job_class", "n1scan_scope", "test", "endpoint"} {
 		if v := tags[k]; v != "" {
 			return v
 		}

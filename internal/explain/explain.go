@@ -17,6 +17,7 @@ import (
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/fingerprint"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Config of the explainer.
@@ -35,6 +36,7 @@ type Explainer struct {
 	cfg     Config
 	mu      sync.Mutex
 	conn    *pgx.Conn
+	connDB  string // database conn is in
 	version int
 	crdb    bool // CockroachDB: its own EXPLAIN and index recommendations
 	cache   map[string]*event.Suggestion
@@ -61,13 +63,23 @@ func (e *Explainer) Close() {
 	}
 }
 
-func (e *Explainer) connect(ctx context.Context) error {
-	if e.conn != nil && !e.conn.IsClosed() {
-		return nil
-	}
+// connect opens (or reuses) the connection, in database db when it is not
+// empty: the application's statements name tables of the database it
+// connected to, which need not be the one in the DSN.
+func (e *Explainer) connect(ctx context.Context, db string) error {
 	cfg, err := pgx.ParseConfig(e.cfg.DSN)
 	if err != nil {
 		return err
+	}
+	if db != "" {
+		cfg.Database = db
+	}
+	if e.conn != nil && !e.conn.IsClosed() {
+		if e.connDB == cfg.Database {
+			return nil
+		}
+		e.conn.Close(ctx)
+		e.conn = nil
 	}
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
@@ -88,16 +100,51 @@ func (e *Explainer) connect(ctx context.Context) error {
 		c.Close(ctx)
 		return err
 	}
-	e.conn, e.version, e.crdb = c, v, strings.Contains(full, "CockroachDB")
+	e.conn, e.connDB, e.version, e.crdb = c, cfg.Database, v, strings.Contains(full, "CockroachDB")
 	return nil
+}
+
+// SkipError is returned when the server rejected the statement itself (an
+// unknown table or column in the explain connection's database, a type it
+// cannot infer): there is simply no suggestion, not a problem to show.
+type SkipError struct {
+	Code, Message string
+}
+
+func (s *SkipError) Error() string { return s.Message + " (SQLSTATE " + s.Code + ")" }
+
+// skippable reports whether a server error means the statement cannot be
+// planned here: syntax and undefined objects (class 42), unknown schema or
+// database, unsupported features.
+func skippable(err error) (*SkipError, bool) {
+	var pe *pgconn.PgError
+	if !errors.As(err, &pe) {
+		return nil, false
+	}
+	if strings.HasPrefix(pe.Code, "42") || pe.Code == "3F000" || pe.Code == "3D000" || pe.Code == "0A000" {
+		return &SkipError{Code: pe.Code, Message: pe.Message}, true
+	}
+	return nil, false
+}
+
+// IdentifiersOnly reports whether a skip's message echoes only identifiers
+// (table, column, function, schema names), never values.
+func (s *SkipError) IdentifiersOnly() bool {
+	switch s.Code {
+	case "42P01", "42703", "42883", "42704", "3F000", "3D000":
+		return true
+	}
+	return false
 }
 
 var placeholder = regexp.MustCompile(`\$\d+`)
 
 // Explainable reports whether n1scan will try to EXPLAIN this statement.
+// Normalised text (a fingerprint or redacted SQL, with ? where values were)
+// is never explainable: only the statement as the application sent it is.
 func Explainable(sql string) bool {
 	parts := fingerprint.Split(sql)
-	if len(parts) != 1 {
+	if len(parts) != 1 || hasValuePlaceholder(parts[0]) {
 		return false
 	}
 	fp := fingerprint.Fingerprint(parts[0])
@@ -115,30 +162,41 @@ func Explainable(sql string) bool {
 // Suggest returns an index suggestion for sql, or nil when the plan looks
 // fine. Results are cached per fingerprint.
 func (e *Explainer) Suggest(ctx context.Context, sql string) (*event.Suggestion, error) {
+	return e.SuggestIn(ctx, "", sql)
+}
+
+// SuggestIn is Suggest for a statement that ran in database db (empty: the
+// DSN's database). A *SkipError means the server could not plan the
+// statement there; it is cached like a "no suggestion".
+func (e *Explainer) SuggestIn(ctx context.Context, db, sql string) (*event.Suggestion, error) {
 	if !Explainable(sql) {
 		return nil, nil
 	}
-	fp := fingerprint.Fingerprint(sql)
+	key := db + "\x00" + fingerprint.Fingerprint(sql)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if s, ok := e.cache[fp]; ok {
+	if s, ok := e.cache[key]; ok {
 		return s, nil
 	}
-	s, err := e.suggest(ctx, sql)
+	s, err := e.suggest(ctx, db, sql)
 	if err != nil {
 		if e.conn != nil && e.conn.IsClosed() {
 			e.conn = nil
 		}
+		if skip, ok := skippable(err); ok {
+			e.cache[key] = nil
+			return nil, skip
+		}
 		return nil, err
 	}
-	e.cache[fp] = s
+	e.cache[key] = s
 	return s, nil
 }
 
-func (e *Explainer) suggest(ctx context.Context, sql string) (*event.Suggestion, error) {
+func (e *Explainer) suggest(ctx context.Context, db, sql string) (*event.Suggestion, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.Timeout+5*time.Second)
 	defer cancel()
-	if err := e.connect(ctx); err != nil {
+	if err := e.connect(ctx, db); err != nil {
 		return nil, fmt.Errorf("explain connection: %w", err)
 	}
 	if e.crdb {
@@ -436,4 +494,85 @@ func unquote(s string) string {
 		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
 	}
 	return s
+}
+
+// operandKeywords are words after which a ? stands where a value goes.
+var operandKeywords = map[string]bool{
+	"select": true, "where": true, "and": true, "or": true, "not": true, "limit": true,
+	"offset": true, "between": true, "like": true, "ilike": true, "in": true, "any": true,
+	"all": true, "when": true, "then": true, "else": true, "case": true, "values": true,
+	"set": true, "is": true, "from": true, "join": true, "by": true, "having": true,
+}
+
+// hasValuePlaceholder reports whether sql has a ? in a value's place
+// (= ?, LIMIT ?, IN (?...)), as in a fingerprint or redacted text. PostgreSQL
+// has no ? placeholders; its jsonb operators ? ?| ?& follow an operand, so
+// "data ? 'key'" is not one. Strings, quoted identifiers, dollar quotes and
+// comments are skipped.
+func hasValuePlaceholder(sql string) bool {
+	prev := "" // previous token: a word (lower-cased), or a single symbol
+	n := len(sql)
+	for i := 0; i < n; i++ {
+		c := sql[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case c == '-' && i+1 < n && sql[i+1] == '-':
+			for i < n && sql[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < n && sql[i+1] == '*':
+			j := strings.Index(sql[i+2:], "*/")
+			if j < 0 {
+				return false
+			}
+			i += j + 3
+		case c == '\'' || c == '"':
+			for i++; i < n; i++ {
+				if sql[i] == c {
+					if i+1 < n && sql[i+1] == c {
+						i++
+						continue
+					}
+					break
+				}
+			}
+			prev = "lit"
+		case c == '$' && i+1 < n && (sql[i+1] == '$' || isWordStart(sql[i+1])):
+			j := strings.IndexByte(sql[i+1:], '$')
+			if j < 0 {
+				return false
+			}
+			tag := sql[i : i+j+2]
+			k := strings.Index(sql[i+len(tag):], tag)
+			if k < 0 {
+				return false
+			}
+			i += len(tag) + k + len(tag) - 1
+			prev = "lit"
+		case isWordStart(c) || c >= '0' && c <= '9':
+			j := i
+			for j < n && (isWordStart(sql[j]) || sql[j] >= '0' && sql[j] <= '9' || sql[j] == '$') {
+				j++
+			}
+			prev = strings.ToLower(sql[i:j])
+			i = j - 1
+		case c == '?':
+			if i+1 < n && (sql[i+1] == '|' || sql[i+1] == '&' || sql[i+1] == '-' || sql[i+1] == '#') {
+				prev = "?" // jsonb ?| ?& or geometric ?- ?# operators
+				i++
+				continue
+			}
+			if prev == "" || operandKeywords[prev] || len(prev) == 1 && strings.ContainsRune("=<>(,+-*/%[", rune(prev[0])) {
+				return true
+			}
+			prev = "?"
+		default:
+			prev = string(c)
+		}
+	}
+	return false
+}
+
+func isWordStart(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }

@@ -4,8 +4,14 @@ maintainer: alex00010
 docs: https://docs.djangoproject.com/en/stable/ref/models/querysets/
 # Django selects every column qualified and quoted, upper-case keywords:
 # SELECT "posts"."id", "posts"."author_id" FROM "posts"
+tags:
+  - '^framework=django'
 detect:
   - '^SELECT "(\w+)"\."\w+"(, "\w+"\."\w+")* FROM "\w+"'
+# Django binds values on the client: a $n placeholder means another ORM
+# (Active Record lists columns the same way when a model ignores some)
+reject:
+  - '\$\d+'
 fix: >-
   prefetch the relation on the {{.Parent}} queryset: .prefetch_related("{{.Child}}")
   (use the related_name, or <model>_set), or .select_related() for a foreign key

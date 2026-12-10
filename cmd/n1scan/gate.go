@@ -47,6 +47,9 @@ func validate(f *flags) error {
 	if f.slow < 0 {
 		return fmt.Errorf("--slow cannot be negative (0 turns it off)")
 	}
+	if f.idleGap < 0 {
+		return fmt.Errorf("--idle-gap cannot be negative (0 turns it off)")
+	}
 	if _, err := kindList(f.failKinds); err != nil {
 		return err
 	}

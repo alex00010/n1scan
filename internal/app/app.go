@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ type Options struct {
 	DSN         string // for EXPLAIN; empty disables suggestions
 	Threshold   int
 	Gap         time.Duration
+	IdleGap     time.Duration // see detect.Config.IdleGap
 	Scope       string
 	Duplicates  bool
 	All         bool // also report duplicate, parallel and pagination bursts
@@ -77,6 +79,7 @@ func newApp(opts Options, sinks []Sink, busy func(int64) bool) *App {
 	a.det = detect.New(detect.Config{
 		Threshold:  opts.Threshold,
 		Gap:        opts.Gap,
+		IdleGap:    opts.IdleGap,
 		Scope:      opts.Scope,
 		Duplicates: opts.Duplicates,
 		All:        opts.All,
@@ -222,6 +225,7 @@ func (a *App) onSlow(q event.Query, route, source string, first bool) {
 		Fingerprint: q.Fingerprint,
 		FirstSQL:    q.SQL,
 		RawSQL:      q.RawSQL,
+		Database:    q.Database,
 		LastSQL:     q.SQL,
 		FirstParams: q.Params,
 		LastParams:  q.Params,
@@ -252,7 +256,7 @@ func (a *App) onSlow(q event.Query, route, source string, first bool) {
 		s.Finding(f)
 	}
 	if needExplain {
-		go a.explainFor(q.Fingerprint, raw)
+		go a.explainFor(q.Fingerprint, q.Database, raw)
 	}
 }
 
@@ -279,15 +283,30 @@ func (a *App) onFinding(f event.Finding) {
 		s.Finding(f)
 	}
 	if needExplain {
-		go a.explainFor(f.Fingerprint, raw)
+		go a.explainFor(f.Fingerprint, f.Database, raw)
 	}
 }
 
-func (a *App) explainFor(fp, sql string) {
+// explainFor asks for an index suggestion for a statement that ran in
+// database db.
+func (a *App) explainFor(fp, db, sql string) {
 	defer a.explains.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	sg, err := a.exp.Suggest(ctx, sql)
+	sg, err := a.exp.SuggestIn(ctx, db, sql)
+	var skip *explain.SkipError
+	if errors.As(err, &skip) {
+		// the server could not plan the statement here: no suggestion,
+		// only a note for whoever reads the log
+		msg := skip.Error()
+		if a.opts.Redact && !skip.IdentifiersOnly() {
+			msg = fingerprint.RedactMessage(msg)
+		}
+		if a.opts.Logf != nil {
+			a.opts.Logf("n1scan: no index suggestion for %s: EXPLAIN failed: %s", report.Short(fp, 80), msg)
+		}
+		return
+	}
 	if err != nil {
 		msg := err.Error()
 		if a.opts.Redact {

@@ -1,0 +1,21 @@
+id: rails
+name: Rails (Active Record)
+maintainer: alex00010
+docs: https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations
+# Rails query log tags: controller + action (Django's sqlcommenter sends no
+# action), namespaced_controller, Sidekiq job class, or a framework tag.
+tags:
+  - '^framework=(rails|active_?record)'
+  - '^namespaced_controller='
+  - '^action='
+  - '^sidekiq_job_class='
+# Active Record selects "table".*, or lists the columns ("accounts"."id", ...,
+# when a model has ignored_columns) and binds LIMIT as a parameter.
+detect:
+  - '^SELECT "\w+"\.\* FROM "\w+"'
+  - '^SELECT "\w+"\."\w+"(, "\w+"\."\w+")* FROM "\w+" .*\bLIMIT \$\d+'
+fix: >-
+  preload the association on the {{.Parent}} query: .includes(:{{.Child}})
+  (or .preload; use your association's name), or one where({{.FK}}: ids)
+  with the ids from the {{.Parent}} query
+verified: internal/hints/hints_test.go (SQL captured from a Rails 8 app)

@@ -35,6 +35,40 @@ func TestRecognisesRealORMOutput(t *testing.T) {
 	}
 }
 
+// Rails lists the columns of a model with ignored_columns, which looks like
+// Django's SQL. SQL captured from a Rails 8 app (prepared statements).
+func TestRailsExplicitColumnsAreNotDjango(t *testing.T) {
+	const accounts = `SELECT "accounts"."id", "accounts"."username", "accounts"."domain", "accounts"."created_at" FROM "accounts" WHERE "accounts"."id" = $1 LIMIT $2`
+	const users = `SELECT "users"."id", "users"."account_id", "users"."approved" FROM "users" WHERE "users"."account_id" = $1 LIMIT $2`
+	const reports = `SELECT "reports".* FROM "reports" ORDER BY "reports"."id" DESC LIMIT $1`
+	cases := []struct {
+		name, child, orm string
+	}{
+		{"explicit columns, LIMIT $n", accounts, "Rails (Active Record)"},
+		{"sqlcommenter tags", users + ` /*action='index',application='shop',controller='reports'*/`, "Rails (Active Record)"},
+		{"marginalia tags in front", `/*application:shop,controller:reports,action:index*/ ` + users, "Rails (Active Record)"},
+		{"namespaced controller, literal values", `SELECT "accounts"."id", "accounts"."username" FROM "accounts" WHERE "accounts"."id" = ? LIMIT ? /*namespaced_controller='admin%2Freports',action='index'*/`, "Rails (Active Record)"},
+		{"table.* without tags", `SELECT "users".* FROM "users" WHERE "users"."account_id" = $1`, "Rails (Active Record)"},
+		// ambiguous: explicit columns with a bound value and no LIMIT. Not
+		// Django (which binds on the client), not provably Rails: no ORM
+		{"ambiguous", `SELECT "accounts"."id", "accounts"."username" FROM "accounts" WHERE "accounts"."id" = $1`, ""},
+		// a framework tag that no pack knows: never guess from the SQL
+		{"other framework", `SELECT "posts"."id", "posts"."title" FROM "posts" WHERE "posts"."author_id" = 7 /*framework='laravel-11',action='index'*/`, ""},
+		// Django's own sqlcommenter tags (no action tag)
+		{"django tags", `SELECT "posts"."id", "posts"."title" FROM "posts" WHERE "posts"."author_id" = 7 /*controller='author_list',framework='django%3A5.1',route='authors%2F'*/`, "Django"},
+		{"redacted django", `SELECT "posts"."id", "posts"."author_id" FROM "posts" WHERE "posts"."author_id" = ?`, "Django"},
+	}
+	for _, c := range cases {
+		h := For(c.child, reports)
+		if h.ORM != c.orm {
+			t.Errorf("%s: ORM %q want %q (%s)", c.name, h.ORM, c.orm, h.Fix)
+		}
+		if c.orm == "Rails (Active Record)" && !strings.Contains(h.Fix, ".includes(:") {
+			t.Errorf("%s: fix %q", c.name, h.Fix)
+		}
+	}
+}
+
 func TestPlainSQLGetsTheBatchedForm(t *testing.T) {
 	h := For("SELECT id, title FROM posts WHERE author_id = $1", "SELECT id, name FROM authors ORDER BY id LIMIT 20")
 	if h.ORM != "" || !strings.Contains(h.Fix, "one query on posts with WHERE author_id = ANY($1)") || !strings.Contains(h.Fix, "authors query") {

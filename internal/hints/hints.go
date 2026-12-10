@@ -14,6 +14,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/alex00010/n1scan/internal/fingerprint"
 	"gopkg.in/yaml.v3"
 )
 
@@ -27,11 +28,18 @@ type Pack struct {
 	Maintainer string   `yaml:"maintainer"`
 	Docs       string   `yaml:"docs"`
 	Detect     []string `yaml:"detect"`
-	Fix        string   `yaml:"fix"`
-	Verified   string   `yaml:"verified"`
+	// Tags are regexps on the key=value pairs of the statement's
+	// sqlcommenter / query-log comment; a match names the ORM before any
+	// SQL pattern is tried.
+	Tags []string `yaml:"tags"`
+	// Reject are regexps on the SQL that rule this ORM out even when a
+	// detect pattern matches (SQL it never writes).
+	Reject   []string `yaml:"reject"`
+	Fix      string   `yaml:"fix"`
+	Verified string   `yaml:"verified"`
 
-	res []*regexp.Regexp
-	tpl *template.Template
+	res, tagRes, rejectRes []*regexp.Regexp
+	tpl                    *template.Template
 }
 
 // Hint is the fix suggested for one finding.
@@ -72,12 +80,17 @@ func load(fsys fs.FS) ([]*Pack, error) {
 		if p.ID == "" || p.Name == "" || len(p.Detect) == 0 || p.Fix == "" {
 			return nil, fmt.Errorf("%s: id, name, detect and fix are required", n)
 		}
-		for _, d := range p.Detect {
-			re, err := regexp.Compile(d)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", n, err)
+		for _, set := range []struct {
+			src []string
+			dst *[]*regexp.Regexp
+		}{{p.Detect, &p.res}, {p.Tags, &p.tagRes}, {p.Reject, &p.rejectRes}} {
+			for _, d := range set.src {
+				re, err := regexp.Compile(d)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", n, err)
+				}
+				*set.dst = append(*set.dst, re)
 			}
-			p.res = append(p.res, re)
 		}
 		p.tpl, err = template.New(p.ID).Option("missingkey=error").Parse(strings.TrimSpace(p.Fix))
 		if err != nil {
@@ -123,15 +136,23 @@ func fields(child, parent string) Fields {
 // redacted text) and whose parent is parent (may be empty). It names the ORM
 // when one of the packs recognises the SQL, and otherwise gives the batched
 // SQL form.
+//
+// The statement's comment tags are the strongest signal: a pack whose tags
+// match wins, and a framework tag that no pack knows means no ORM is named
+// at all. Otherwise the SQL patterns decide, and a pack whose reject
+// patterns match is skipped: no ORM-specific fix is better than a wrong one.
 func For(child, parent string) Hint {
 	f := fields(child, parent)
 	text := strings.TrimSpace(child)
-	for _, p := range packs {
-		for _, re := range p.res {
-			if re.MatchString(text) {
-				var b strings.Builder
-				if err := p.tpl.Execute(&b, f); err == nil {
-					return Hint{ORM: p.Name, Fix: strings.Join(strings.Fields(b.String()), " "), Docs: p.Docs}
+	if p, decided := packForTags(fingerprint.Tags(text)); p != nil {
+		if h, ok := p.hint(f); ok {
+			return h
+		}
+	} else if !decided {
+		for _, p := range packs {
+			if p.matchesSQL(text) {
+				if h, ok := p.hint(f); ok {
+					return h
 				}
 			}
 		}
@@ -143,4 +164,55 @@ func For(child, parent string) Hint {
 func Batch(child string) Hint {
 	f := fields(child, "")
 	return Hint{Fix: fmt.Sprintf("write all rows in one statement: a multi-row INSERT ... VALUES (...), (...), INSERT ... SELECT FROM unnest($1, $2), or COPY; for UPDATE/DELETE, one statement with WHERE %s = ANY($1)", f.FK)}
+}
+
+// packForTags returns the pack that a statement's comment tags name. decided
+// is true when the tags settle the question, with or without a pack: a
+// framework tag that no pack knows (framework='laravel', 'express') means
+// the SQL patterns of other ORMs must not be tried.
+func packForTags(tags map[string]string) (p *Pack, decided bool) {
+	if len(tags) == 0 {
+		return nil, false
+	}
+	pairs := make([]string, 0, len(tags))
+	for k, v := range tags {
+		pairs = append(pairs, k+"="+v)
+	}
+	sort.Strings(pairs)
+	fw, hasFW := tags["framework"]
+	for _, p := range packs {
+		for _, re := range p.tagRes {
+			for _, kv := range pairs {
+				if hasFW && !strings.HasPrefix(kv, "framework=") {
+					continue // the framework tag alone decides
+				}
+				if re.MatchString(kv) {
+					return p, true
+				}
+			}
+		}
+	}
+	return nil, hasFW && fw != ""
+}
+
+func (p *Pack) matchesSQL(text string) bool {
+	for _, re := range p.rejectRes {
+		if re.MatchString(text) {
+			return false
+		}
+	}
+	for _, re := range p.res {
+		if re.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pack) hint(f Fields) (Hint, bool) {
+	var b strings.Builder
+	if err := p.tpl.Execute(&b, f); err != nil {
+		return Hint{}, false
+	}
+	return Hint{ORM: p.Name, Fix: strings.Join(strings.Fields(b.String()), " "), Docs: p.Docs}, true
 }

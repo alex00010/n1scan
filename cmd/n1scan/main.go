@@ -19,6 +19,7 @@ import (
 
 	"github.com/alex00010/n1scan/internal/app"
 	"github.com/alex00010/n1scan/internal/config"
+	"github.com/alex00010/n1scan/internal/detect"
 	"github.com/alex00010/n1scan/internal/event"
 	"github.com/alex00010/n1scan/internal/report"
 	"github.com/alex00010/n1scan/internal/tui"
@@ -68,7 +69,7 @@ func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 type flags struct {
 	listen, upstream, upstreamSSL, dsn, scope, envVar string
 	threshold                                         int
-	gap, slow                                         time.Duration
+	gap, slow, idleGap                                time.Duration
 	minRows                                           float64
 	duplicates, noExplain, jsonOut, jsonQueries       bool
 	logMode, ci, allowRemote, noColor                 bool
@@ -88,6 +89,7 @@ func newFlagSet(name string, f *flags, run bool) *flag.FlagSet {
 	fs.StringVar(&f.dsn, "dsn", "", "connection string of the real server, used for read-only EXPLAIN (index suggestions)")
 	fs.IntVar(&f.threshold, "threshold", 5, "repetitions of one query shape that count as N+1")
 	fs.DurationVar(&f.gap, "gap", 200*time.Millisecond, "longest pause between repetitions of the same burst")
+	fs.DurationVar(&f.idleGap, "idle-gap", detect.DefaultIdleGap, "a connection idle this long is between two requests: its bursts end (0 turns it off)")
 	fs.DurationVar(&f.slow, "slow", 100*time.Millisecond, "report query shapes with an execution at least this long (0 turns it off)")
 	fs.StringVar(&f.scope, "scope", "conn", "group repetitions per connection (conn) or across all connections (global)")
 	fs.BoolVar(&f.duplicates, "duplicates", false, "also report identical queries repeated with the same values")
@@ -180,6 +182,7 @@ func baseOptions(f *flags) (app.Options, error) {
 		AllowRemote: f.allowRemote,
 		Threshold:   f.threshold,
 		Gap:         f.gap,
+		IdleGap:     idleGap(f.idleGap),
 		Scope:       f.scope,
 		Duplicates:  f.duplicates,
 		All:         f.all,
@@ -188,6 +191,15 @@ func baseOptions(f *flags) (app.Options, error) {
 		Slow:        f.slow,
 		Redact:      !f.showValues,
 	}, nil
+}
+
+// idleGap maps the --idle-gap flag to the detector's setting, where 0 means
+// the default and a negative value turns the split off.
+func idleGap(v time.Duration) time.Duration {
+	if v == 0 {
+		return -1
+	}
+	return v
 }
 
 // printer adapts report writers to app.Sink.

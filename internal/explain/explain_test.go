@@ -2,10 +2,13 @@ package explain
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestFilterColumns(t *testing.T) {
@@ -128,7 +131,7 @@ func TestSuggestPrepareAndExpressions(t *testing.T) {
 		if s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.posts (author_id);" {
 			t.Fatalf("prepare path: %+v", s)
 		}
-		delete(e.cache, "select * from posts where author_id = ? and title <> ?")
+		delete(e.cache, "\x00select * from posts where author_id = ? and title <> ?")
 	}
 	if _, err := e.conn.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
 		t.Fatal(err)
@@ -140,5 +143,84 @@ func TestSuggestPrepareAndExpressions(t *testing.T) {
 	s, err := e.Suggest(ctx, "SELECT id FROM n1_users WHERE lower(email) = $1")
 	if err != nil || s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.n1_users ((lower(email)));" {
 		t.Fatalf("expression: %+v %v", s, err)
+	}
+}
+
+func TestNormalisedTextIsNotExplainable(t *testing.T) {
+	for q, want := range map[string]bool{
+		// what Rails sends, and fingerprints / redacted text of the same
+		`SELECT "settings".* FROM "settings" WHERE "settings"."var" = $1 LIMIT $2`:          true,
+		`SELECT "settings".* FROM "settings" WHERE "settings"."var" = 'site_title' LIMIT 1`: true,
+		`select "settings".* from "settings" where "settings"."var" = ? limit ?`:            false,
+		`SELECT * FROM posts WHERE author_id IN (?...)`:                                     false,
+		`SELECT * FROM posts WHERE author_id = ANY(?) AND title <> ?`:                       false,
+		`SELECT * FROM t WHERE (a, b) IN ((?, ?))`:                                          false,
+		`SELECT ? AS one FROM "statuses" WHERE "statuses"."id" = ? LIMIT ?`:                 false,
+		// jsonb ? operators and question marks in strings, identifiers, comments
+		`SELECT * FROM docs WHERE data ? 'tag' AND data ?| array['a'] AND data->'k' ? $1`: true,
+		`SELECT * FROM t WHERE note = 'why?' AND "who?" = $1 /* really? */`:               true,
+		`SELECT $$what? = ?$$ FROM t`:                                                         true,
+		`SELECT * FROM t WHERE x = 1 -- or = ?` + "\n" + ` AND y = $1`:                        true,
+		`SELECT "settings".* FROM "settings" WHERE "settings"."var" = $1 /*controller='a?'*/`: true,
+	} {
+		if got := Explainable(q); got != want {
+			t.Errorf("%s: got %v want %v", q, got, want)
+		}
+	}
+}
+
+// Rails-style settings lookups, explained in the database they ran in while
+// the DSN names another one; a statement on a missing table is skipped (a
+// *SkipError and no suggestion), not an error to show.
+func TestSuggestRailsSettingsInAppDatabase(t *testing.T) {
+	dsn := os.Getenv("N1SCAN_TEST_DSN")
+	if dsn == "" {
+		t.Skip("N1SCAN_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appDB := cfg.Database
+	setup, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close(ctx)
+	if _, err := setup.Exec(ctx, `DROP TABLE IF EXISTS settings;
+		CREATE TABLE settings (id bigserial PRIMARY KEY, var varchar NOT NULL, value text, created_at timestamp(6), updated_at timestamp(6));
+		INSERT INTO settings (var, value) SELECT 'key_' || g, '--- x' FROM generate_series(1, 5000) g;
+		ANALYZE settings`); err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Exec(ctx, "DROP TABLE IF EXISTS settings")
+	maint := strings.Replace(dsn, "/"+appDB+"?", "/postgres?", 1)
+	if maint == dsn {
+		t.Skip("N1SCAN_TEST_DSN has no /dbname? part to swap")
+	}
+	queries := []string{
+		`SELECT "settings".* FROM "settings" WHERE "settings"."var" = $1 LIMIT $2`,
+		`SELECT "settings"."id", "settings"."created_at", "settings"."updated_at", "settings"."value", "settings"."var" FROM "settings" WHERE "settings"."var" = $1 LIMIT $2`,
+		`SELECT "settings".* FROM "settings" WHERE "settings"."var" = 'site_title' LIMIT 1 /*action='index',application='shop',controller='reports'*/`,
+	}
+	for _, prepareOnly := range []bool{false, true} {
+		e := New(Config{DSN: maint, PrepareOnly: prepareOnly})
+		for _, q := range queries {
+			s, err := e.SuggestIn(ctx, appDB, q)
+			if err != nil || s == nil || s.DDL != "CREATE INDEX CONCURRENTLY ON public.settings (var);" {
+				t.Errorf("prepare-only %v: %s: %+v %v", prepareOnly, q, s, err)
+			}
+		}
+		// in the DSN's own database the table does not exist
+		s, err := e.Suggest(ctx, queries[0])
+		var skip *SkipError
+		if s != nil || !errors.As(err, &skip) || skip.Code != "42P01" || !skip.IdentifiersOnly() {
+			t.Errorf("missing table: %+v %v", s, err)
+		}
+		if s, err := e.Suggest(ctx, queries[0]); s != nil || err != nil {
+			t.Errorf("a skipped statement is cached as no suggestion: %+v %v", s, err)
+		}
+		e.Close()
 	}
 }

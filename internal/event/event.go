@@ -57,6 +57,7 @@ type Finding struct {
 	Fingerprint string        `json:"fingerprint"`
 	FirstSQL    string        `json:"first_sql"`
 	RawSQL      string        `json:"-"`                    // unredacted FirstSQL, for EXPLAIN
+	Database    string        `json:"-"`                    // database the burst ran in, for EXPLAIN
 	ParentSQL   string        `json:"parent_sql,omitempty"` // statement that ran just before the burst (the "1")
 	LastSQL     string        `json:"last_sql"`
 	FirstParams []string      `json:"first_params,omitempty"`

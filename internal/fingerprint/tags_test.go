@@ -12,6 +12,11 @@ func TestTags(t *testing.T) {
 		{"SELECT 1 /*controller='posts',action='index',traceparent='" + tp + "'*/", map[string]string{"controller": "posts", "action": "index", "traceparent": tp}, "posts#index"},
 		{"SELECT * FROM t WHERE id = $1 /*route='%2Fapi%2Forders%2F%3Aid',framework='express'*/;", map[string]string{"route": "/api/orders/:id", "framework": "express"}, "/api/orders/:id"},
 		{"/*application:Blog,controller:posts,action:show*/ SELECT 1", map[string]string{"application": "Blog", "controller": "posts", "action": "show"}, "posts#show"},
+		// Rails 7.1+ :namespaced_controller tells /admin/reports from /api/v1/admin/reports
+		{"SELECT 1 /*action='index',application='shop',controller='reports',namespaced_controller='admin%2Freports'*/", map[string]string{"action": "index", "application": "shop", "controller": "reports", "namespaced_controller": "admin/reports"}, "admin/reports#index"},
+		{"SELECT 1 /*action='index',namespaced_controller='api%2Fv1%2Fadmin%2Freports'*/", map[string]string{"action": "index", "namespaced_controller": "api/v1/admin/reports"}, "api/v1/admin/reports#index"},
+		{"/*application:Blog,controller:reports,controller_with_namespace:Admin::ReportsController,action:index*/ SELECT 1", map[string]string{"application": "Blog", "controller": "reports", "controller_with_namespace": "Admin::ReportsController", "action": "index"}, "Admin::ReportsController#index"},
+		{"SELECT 1 /*application='shop',sidekiq_job_class='Mailers%3A%3ADeliveryJob'*/", map[string]string{"application": "shop", "sidekiq_job_class": "Mailers::DeliveryJob"}, "Mailers::DeliveryJob"},
 		{"SELECT '/* not a comment */'", nil, ""},
 		{"SELECT 1 /* plain note */", nil, ""},
 		{"SELECT 1", nil, ""},
@@ -36,6 +41,20 @@ func TestTags(t *testing.T) {
 	}
 	if TraceID(map[string]string{"traceparent": "garbage"}) != "" {
 		t.Error("bad traceparent accepted")
+	}
+	for _, c := range []struct {
+		tags map[string]string
+		want string
+	}{
+		{map[string]string{"traceparent": tp, "request_id": "r1"}, "0af7651916cd43dd8448eb211c80319c"},
+		{map[string]string{"request_id": "9f2c-41"}, "request:9f2c-41"},
+		{map[string]string{"job_id": "j7"}, "job:j7"},
+		{map[string]string{"controller": "posts"}, ""},
+		{nil, ""},
+	} {
+		if got := RequestKey(c.tags); got != c.want {
+			t.Errorf("request key of %v: %q want %q", c.tags, got, c.want)
+		}
 	}
 	if s := Source(map[string]string{"code.filepath": "app/x.py", "code.lineno": "12"}); s != "app/x.py:12" {
 		t.Errorf("source %q", s)
