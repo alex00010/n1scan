@@ -77,18 +77,20 @@ A false positive or a missed N+1 you hit in a real app is the most useful contri
 n1scan names the ORM behind an N+1 and phrases the fix in its API when one of the packs in `internal/hints/rules/` recognises the SQL. A pack is one YAML file:
 
 ```yaml
-id: rails
-name: Rails (Active Record)
+id: sequelize
+name: Sequelize
 maintainer: your-github-name
-docs: https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations
+docs: https://sequelize.org/docs/v6/advanced-association-concepts/eager-loading/
+tags:                         # optional: regexps on the comment's key=value tags
+  - '^framework=sequelize'
 detect:                       # regexps on the repeated query's SQL
-  - 'SELECT "\w+"\.\* FROM "\w+" WHERE'
+  - 'FROM "\w+" AS "\w+" WHERE'
 fix: >-
-  preload the association on the {{.Parent}} query: .includes(:{{.Child}})
-verified: clients/ruby/rails.rb   # where the SQL in your test came from
+  load the association with the parent: {{.Parent}}.findAll({ include: {{.Child}} })
+verified: clients/node/sequelize.mjs   # where the SQL in your test came from
 ```
 
-`{{.Child}}`, `{{.Parent}}` and `{{.FK}}` are the child table, the parent table and the filtered column, read from the SQL. Then add a case with the **real SQL your ORM sends** (run your app through `n1scan run --json --show-values` to see it) to `TestRecognisesRealORMOutput` in `internal/hints/hints_test.go`, and make sure the packs that exist do not match it. A client-matrix entry for the ORM (see above) is the best place for that SQL to come from. Your GitHub name stays in the `maintainer` field.
+`{{.Child}}`, `{{.Parent}}` and `{{.FK}}` are the child table, the parent table and the filtered column, read from the SQL. Then add a case with the **real SQL your ORM sends** (run your app through `n1scan run --json --show-values` to see it) to `TestRecognisesRealORMOutput` in `internal/hints/hints_test.go`, and make sure the packs that exist do not match it (when one does, give it a `reject:` list of regexps for SQL it never writes, or give yours a `tags` rule; if the SQL is truly ambiguous, naming no ORM beats naming the wrong one). A client-matrix entry for the ORM (see above) is the best place for that SQL to come from. Your GitHub name stays in the `maintainer` field.
 
 ## Commit style
 

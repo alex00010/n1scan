@@ -236,10 +236,22 @@ The skill gives the agent one protocol: measure, fix the loop in the ORM, measur
 
 The wire does not know which line of your code sent a query. If your app adds a [sqlcommenter](https://google.github.io/sqlcommenter/) comment (`/*route='%2Fapi%2Forders',traceparent='00-…'*/`) or a Rails query-log comment (`/*application:Blog,controller:posts,action:index*/`, built into Rails 7 with `config.active_record.query_log_tags_enabled = true`), n1scan reads it:
 
-- findings say where they happened: `in GET /api/orders (app/services/orders.rb:42)`, from `route`/`http.method`, `controller`/`action`, `job` or `n1scan_scope`, and `source_location`, `file`/`line` or the OpenTelemetry `code.*` keys;
-- with a W3C `traceparent`, repetitions are grouped per request instead of per connection, so a loop that one request spreads over a pool is one burst, and the same query from many independent requests is never mistaken for one.
+- findings say where they happened: `in GET /api/orders (app/services/orders.rb:42)`, from `route`/`http.method`, `namespaced_controller` (or `controller`)/`action`, `job` or `n1scan_scope`, and `source_location`, `file`/`line` or the OpenTelemetry `code.*` keys;
+- with a W3C `traceparent`, or a `request_id` / `job_id` tag, repetitions are grouped per request instead of per connection, so a loop that one request spreads over a pool is one burst, and the same query from many independent requests is never mistaken for one.
 
-Without tags, n1scan falls back to the connection and to lineage.
+Without a request id, n1scan groups per connection and ends a connection's bursts when a new request starts on it: when the route tags change, or when the connection was idle for longer than `--idle-gap` (1 s). A loop that is paced by work between its queries continues only while the parent query it iterates over has not run again; the same page loaded twice is two bursts, not one twice as large. Without tags at all, n1scan falls back to the connection, these idle pauses and lineage.
+
+### Profiling a Rails app
+
+- **Turn caching on in development** before measuring: `bin/rails dev:cache` (it creates `tmp/caching-dev.txt`). With caching off, lookups that production serves from the cache, such as `Setting` reads (`SELECT "settings".* FROM "settings" WHERE "settings"."var" = $1`), reach the database every time and show up as N+1 loops that do not exist in production.
+- **Tag queries with the namespaced controller**: Rails' default `controller` tag has no namespace, so `Admin::ReportsController` and `Api::V1::Admin::ReportsController` both read `reports#index`. Rails 7.1+ has a `:namespaced_controller` tag (`admin/reports#index`), which n1scan prefers when it is there:
+  ```ruby
+  config.active_record.query_log_tags_enabled = true
+  config.active_record.query_log_tags = [:namespaced_controller, :action, :job,
+    { request_id: ->(context) { context[:controller]&.request&.request_id } }]
+  ```
+  The `request_id` tag is optional; with it, each request's queries are grouped exactly, even on a pooled connection that serves requests back to back.
+- With `--dsn`, give the database the app uses (or any database on that server: index suggestions are explained in the database each query ran in).
 
 ### Live screen
 
@@ -273,7 +285,7 @@ Each N+1 in the summary, the JSON report, the PR comment and the MCP tools comes
 fix (looks like Prisma): load the relation with the parent query, e.g. findMany({ include: { posts: true } }) (use your relation's name), or run one findMany({ where: { author_id: { in: ids } } }) with the ids from the authors query
 ```
 
-Recognised today, each checked against real SQL from the [client matrix](clients/MATRIX-RESULTS.md): Prisma, Django, SQLAlchemy and Drizzle. Other code gets the batched SQL form (`WHERE author_id = ANY($1)`). Names are taken from the SQL, so the relation name may differ in your schema. Each ORM is one YAML file in [`internal/hints/rules`](internal/hints/rules); adding yours is a small pull request (see [CONTRIBUTING.md](CONTRIBUTING.md#add-your-orm)).
+Recognised today: Prisma, Django, SQLAlchemy and Drizzle, each checked against real SQL from the [client matrix](clients/MATRIX-RESULTS.md), and Rails (Active Record), checked against SQL captured from a Rails 8 app. Query-log tags decide first (Rails' `action` or `namespaced_controller`, a `framework` tag); without them the SQL does, and when it could come from more than one ORM no ORM is named. Other code gets the batched SQL form (`WHERE author_id = ANY($1)`). Names are taken from the SQL, so the relation name may differ in your schema. Each ORM is one YAML file in [`internal/hints/rules`](internal/hints/rules); adding yours is a small pull request (see [CONTRIBUTING.md](CONTRIBUTING.md#add-your-orm)).
 
 ### Detection quality
 
@@ -289,6 +301,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 | `--upstream-ssl` | from `--dsn` | `disable`, `prefer`, `require`, `verify-full` |
 | `--threshold` | `5` | repetitions of one query shape that count as N+1 |
 | `--gap` | `200ms` | longest pause between repetitions in one burst |
+| `--idle-gap` | `1s` | a connection idle this long is between two requests: its bursts end (`0` turns it off) |
 | `--scope` | `conn` | group per connection, or `global` (catches N+1 spread over a pool) |
 | `--slow` | `100ms` | report query shapes with an execution at least this long; `0` turns it off |
 | `--duplicates` | off | also report identical queries repeated with identical values |
@@ -312,7 +325,7 @@ Recognised today, each checked against real SQL from the [client matrix](clients
 1. **Proxy.** n1scan answers the client's SSL request with "no", so local clients talk plain text to it, and opens its own connection to the server (with TLS if the server wants it). Every message is forwarded unchanged; decoding happens on a copy. If decoding ever fails, the connection falls back to raw byte copying: n1scan should never be the reason a query fails.
 2. **Protocol tracking.** Simple queries (`Q`, split at top-level semicolons) and the extended protocol (`Parse`/`Bind`/`Execute`/`Sync`, including pipelining and errors in the middle of a pipeline) are matched with the server's `CommandComplete`/`ErrorResponse`/`ReadyForQuery` to get each statement's text, parameters and duration.
 3. **Fingerprints.** Literals and `$n` placeholders become `?`, `IN (…)` and `VALUES` lists collapse, comments (including sqlcommenter tags) and whitespace disappear. `WHERE id = 1` and `WHERE id = -42` get the same fingerprint. The format is versioned (`fingerprint_version` in reports) and frozen: a change that alters fingerprints bumps the version, and `diff` refuses to compare across versions instead of reporting everything as new.
-4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too; it also survives pauses of up to 10 s while each new value keeps coming from the same parent column, so loops that do work between queries are caught. A `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one.
+4. **Bursts.** When one fingerprint runs `--threshold` times on the same connection with no pause longer than `--gap`, and with more than one distinct set of values, it is an N+1 (or `batchable` for writes). A burst stays open while its connection is still running a statement, so loops of slow queries are caught too; it also survives pauses of up to 10 s while each new value keeps coming from the same parent column and that parent query has not run again, so loops that do work between queries are caught. A `ROLLBACK` ends it, so lookups in separate tests that each roll back are not merged into one; so does a new request on the connection (route tags changed, or the connection idle for `--idle-gap`), so the same page loaded twice on a pooled connection gives two bursts.
 5. **Lineage.** The first 500 rows of every result are hashed (salted, in memory, values up to 64 bytes; text and binary forms compare equal). A loop whose values are found in one column of an earlier result, on its connection or on any other, gets that query as its proven parent. A burst with no such parent that overlapped the same query on other connections is independent traffic (`parallel`), not an N+1. Without lineage, `after:` falls back to the statement that ran on the connection right before the burst, skipping sibling loop bodies (posts and comments fetched per author), and no "parent proven" line is printed.
 6. **Suggestions.** n1scan opens a separate connection, starts a `READ ONLY` transaction with a 2 s `statement_timeout`, and runs `EXPLAIN (FORMAT JSON, VERBOSE)` (parameterised queries: `GENERIC_PLAN` on PostgreSQL 16+, `PREPARE` with a forced generic plan on 12-15; never `ANALYZE`, so the query is not executed). A sequential scan with an equality/range filter, or a `lower(col)`/`upper(col)` filter, on a big table without a matching index becomes a `CREATE INDEX CONCURRENTLY` suggestion. When the table's row estimate is under `--min-rows` (never analyzed, or analyzed while empty), n1scan counts up to that many rows instead of trusting it. On CockroachDB, which has its own `EXPLAIN`, the suggestion is the optimizer's own index recommendation, with parameters filled by typed sample values; on YugabyteDB, the pushed-down `Storage Filter` counts as the scan's filter.
 
@@ -379,7 +392,7 @@ sql-tap as of v0.5.0 (commit `d26d3f1`, 23 Nov 2026). The benchmark patterns wer
 - To find N+1 loops, `n1scan logs` needs every statement in the log for the period you analyse (`log_min_duration_statement = 0` costs log volume on a busy server), groups by session rather than by request, and cannot prove the parent query (no rows in a log).
 - The app must connect to n1scan without TLS (`sslmode=disable`; `run` does this for you). The leg to the server can use TLS, but SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across a proxy, so n1scan removes it from the server's offer; a client configured with `channel_binding=require` will refuse to connect.
 - Unix-socket connections are not supported; use TCP.
-- Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured.
+- Index suggestions cover sequential scans filtered on columns (equality columns first, then ranges) and on `lower(col)` / `upper(col)`; other expressions are skipped. They are proposals: nothing is created, and the cost before/after is not measured. A statement the server cannot plan (an unknown table in that database, a parameter type it cannot infer) gets no suggestion and a line in the log, not an error.
 - Parameterised queries are explained with `EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16+, and with `PREPARE` plus a forced generic plan on PostgreSQL 12-15 (13-15 tested in CI).
 - A loop spread over pooled connections is one finding when its parent's rows prove the link (lineage); without that proof, executions are grouped per connection by default, so use `--scope global` if your app's loop hops between connections.
 - Without lineage (the parent's rows never crossed the wire, for example ids from a cache), detection falls back to timing and repetition: a loop that pauses longer than `--gap` is then missed, and a loop spread over a pool in parallel is reported as `parallel`.

@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Inflated counts on pooled connections without a `traceparent`: the same
+  page requested several times in a row on one connection (a Rails app in
+  development) was merged into one burst, so a loop of about 40 queries per
+  request was reported as `x401`. A burst that is paced by work between its
+  queries now continues only while the parent query it iterates over has
+  not run again, and a connection's bursts end when a new request starts on
+  it: the route tags change, or the connection was idle for longer than
+  `--idle-gap` (new, default 1s, `0` turns it off; at least 2.1s for logs
+  with whole-second timestamps).
+- Index suggestions failed with `relation "?" does not exist` when `--dsn`
+  named another database than the one the app used (for example
+  `postgres://…/postgres` in front of a Rails app). EXPLAIN now runs in the
+  database each statement ran in. A statement the server cannot plan
+  (unknown table or column, a type it cannot infer) gets no suggestion and
+  a line in the log instead of an error under the finding, and normalised
+  text with `?` in place of values is never sent to EXPLAIN.
+- Rails SQL that lists its columns (`SELECT "accounts"."id", … LIMIT $2`,
+  as Rails writes it with ignored_columns) was labelled "looks like Django". Rails (Active Record)
+  is now recognised: by its query log tags first (`action`,
+  `namespaced_controller`, a `framework` tag), else by `"table".*` or a
+  bound `LIMIT $n`; Django is ruled out by `$n` placeholders, and SQL that
+  fits neither for sure gets the plain fix with no ORM named.
+
+### Added
+- Routes prefer Rails' `namespaced_controller` (and Marginalia's
+  `controller_with_namespace`) to the bare `controller` tag, so
+  `admin/reports#index` and `api/v1/admin/reports#index` are told apart;
+  Sidekiq's `sidekiq_job_class` tag names background jobs.
+- A `request_id` or `job_id` tag groups repetitions per request, like a
+  `traceparent`.
+- README: "Profiling a Rails app" (turn caching on with `bin/rails
+  dev:cache`, or `Setting` lookups show up as N+1 loops that production does
+  not have; which query log tags to add). The skill says the same.
+
 ## v0.9.0 (2026-12-01)
 
 ### Added

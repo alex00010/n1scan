@@ -40,6 +40,12 @@ away between two runs as fixed unless the cause changed: timings vary.
 1. Pick a command that exercises the code path and reads `DATABASE_URL`
    (a test file, a script that calls the endpoint). If the app reads another
    variable, add `--env NAME`.
+   Rails in development: turn caching on first (`bin/rails dev:cache`, which
+   creates `tmp/caching-dev.txt`), or lookups that production serves from
+   the cache (`Setting` reads on the `settings` table, `Rails.cache.fetch`
+   blocks) show up as N+1 loops that production does not have. If findings
+   say `reports#index` for two different controllers, add
+   `:namespaced_controller` to `config.active_record.query_log_tags`.
 2. Measure before changing anything:
    `n1scan run --report /tmp/n1-before.json -- <command>`
    If it says "no queries went through the proxy", the command did not use
@@ -47,7 +53,7 @@ away between two runs as fixed unless the cause changed: timings vary.
 3. Read the report: each finding has the repeated query, the parent query
    whose rows the loop iterates over (`after:` / `parent_sql`; "parent
    proven" when the values match), a `fix` line (in the ORM's API when it
-   recognises Prisma, Django, SQLAlchemy or Drizzle) and, when EXPLAIN
+   recognises Prisma, Django, SQLAlchemy, Drizzle or Rails) and, when EXPLAIN
    is possible, a suggested index. To hand the results to a person, add
    `--report n1scan.html` too: one self-contained page they can open.
 4. Fix the loop in the ORM, not with raw SQL, when possible:
