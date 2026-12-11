@@ -29,6 +29,15 @@ func fakeHandler(sql string) (*pgfake.Result, error) {
 }
 
 func TestProxyAgainstFake(t *testing.T) {
+	testProxyAgainstFake(t, pgx.QueryExecModeSimpleProtocol)
+}
+
+func TestProxyAgainstFakeExtendedProtocol(t *testing.T) {
+	testProxyAgainstFake(t, pgx.QueryExecModeCacheStatement)
+}
+
+func testProxyAgainstFake(t *testing.T, mode pgx.QueryExecMode) {
+	t.Helper()
 	fake, err := pgfake.Start(fakeHandler, pgfake.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +56,7 @@ func TestProxyAgainstFake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	cfg.DefaultQueryExecMode = mode
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
