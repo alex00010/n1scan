@@ -161,7 +161,8 @@ func (s *Server) handle(c net.Conn) {
 	}
 	statements := make(map[string]pgwire.Parse)
 	portals := make(map[string]portal)
-	var skipUntilSync, unhandled bool
+	var skipUntilSync bool
+	var unhandled byte // first message type the fake does not answer
 	failExtended := func(code, detail string) {
 		errorMsg(w, code, detail)
 		skipUntilSync = true
@@ -310,19 +311,32 @@ func (s *Server) handle(c net.Conn) {
 			msg(w, '3')
 		case 'S':
 			skipUntilSync = false
-			if unhandled {
-				errorMsg(w, "0A000", "the simulated server only speaks the simple query protocol")
-				unhandled = false
+			if unhandled != 0 {
+				errorMsg(w, "0A000", unsupported(unhandled))
+				unhandled = 0
 			}
 			msg(w, 'Z', []byte{'I'})
 		case 'H':
 		default:
-			unhandled = true
+			if unhandled == 0 {
+				unhandled = t
+			}
 		}
 		if w.Flush() != nil {
 			return
 		}
 	}
+}
+
+// unsupported is the error for a message type the fake does not answer.
+func unsupported(t byte) string {
+	switch t {
+	case 'F':
+		return "the simulated server does not support function calls"
+	case 'd', 'c', 'f':
+		return "the simulated server does not support COPY"
+	}
+	return fmt.Sprintf("the simulated server does not support message type %q", t)
 }
 
 func (s *Server) query(w *bufio.Writer, sql string) {

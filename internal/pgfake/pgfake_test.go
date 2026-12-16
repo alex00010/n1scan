@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -258,5 +259,29 @@ func TestBindChecksParameters(t *testing.T) {
 	w.execute("")
 	if got := w.sync(); types(got) != "2CZ" {
 		t.Fatalf("valid bind: got %q", types(got))
+	}
+}
+
+func TestUnsupportedMessageIsNamed(t *testing.T) {
+	w := dial(t, func(string) (*Result, error) { return &Result{}, nil })
+	for _, tc := range []struct {
+		t    byte
+		body []byte
+		want string
+	}{
+		{'F', append(u32(1234), 0, 0, 0, 0, 0, 0), "function calls"},
+		{'d', []byte("1\t2\n"), "COPY"},
+		{'f', cstr("stop"), "COPY"},
+		{'?', nil, `message type '?'`},
+	} {
+		w.send(tc.t, tc.body)
+		got := w.sync()
+		var msg string
+		if len(got) == 2 && got[0].t == 'E' {
+			_, msg = pgwire.DecodeError(got[0].body)
+		}
+		if types(got) != "EZ" || errorCode(t, got) != "0A000" || !strings.Contains(msg, tc.want) {
+			t.Errorf("%q: got %q %q", tc.t, types(got), msg)
+		}
 	}
 }
