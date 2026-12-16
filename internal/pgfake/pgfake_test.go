@@ -229,3 +229,34 @@ func TestPortalKeepsItsSQLFromBind(t *testing.T) {
 		t.Fatalf("ran %q", seen)
 	}
 }
+
+func TestBindChecksParameters(t *testing.T) {
+	w := dial(t, func(string) (*Result, error) { return &Result{Tag: "SELECT 0"}, nil })
+	w.parse("s", "SELECT $1, $2")
+	if got := w.sync(); types(got) != "1Z" {
+		t.Fatalf("parse: got %q", types(got))
+	}
+	for _, tc := range []struct {
+		name    string
+		formats []int16
+		params  [][]byte
+		want    string
+	}{
+		{"missing parameter", nil, [][]byte{[]byte("1")}, "08P01"},
+		{"extra parameter", nil, [][]byte{[]byte("1"), []byte("2"), []byte("3")}, "08P01"},
+		{"binary parameter", []int16{1}, [][]byte{{0, 0, 0, 1}, {0, 0, 0, 2}}, "0A000"},
+	} {
+		w.bind("", "s", tc.formats, tc.params, nil)
+		w.execute("")
+		got := w.sync()
+		if types(got) != "EZ" || errorCode(t, got) != tc.want {
+			t.Errorf("%s: got %q", tc.name, types(got))
+		}
+	}
+	// Text values, and NULL whatever its format code, are fine.
+	w.bind("", "s", []int16{0, 1}, [][]byte{[]byte("1"), nil}, nil)
+	w.execute("")
+	if got := w.sync(); types(got) != "2CZ" {
+		t.Fatalf("valid bind: got %q", types(got))
+	}
+}

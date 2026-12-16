@@ -200,6 +200,14 @@ func (s *Server) handle(c net.Conn) {
 				failExtended("26000", fmt.Sprintf("prepared statement %q does not exist", b.Statement))
 				break
 			}
+			if n := numParams(statement); len(b.Params) != n {
+				failExtended("08P01", fmt.Sprintf("bind message supplies %d parameters, but prepared statement %q requires %d", len(b.Params), b.Statement, n))
+				break
+			}
+			if binaryParam(b) {
+				failExtended("0A000", "the simulated server does not support binary parameters")
+				break
+			}
 			portals[b.Portal] = portal{bind: b, sql: bindParams(statement.Query, b.Params)}
 			msg(w, '2')
 		case 'D':
@@ -222,10 +230,8 @@ func (s *Server) handle(c net.Conn) {
 				}
 				// Handlers can match literals (for example, a regex on author_id).
 				// Probe with a quoted '1' so the handler returns the expected columns.
-				sql = replacePlaceholders(statement.Query, func(n int) string {
-					paramCount = max(paramCount, n)
-					return "'1'"
-				})
+				sql = replacePlaceholders(statement.Query, func(int) string { return "'1'" })
+				paramCount = numParams(statement)
 				if paramCount > math.MaxUint16 {
 					failExtended("08P01", "too many parameters")
 				}
@@ -481,6 +487,28 @@ func writeResult(w *bufio.Writer, res *Result, rows [][]byte) {
 		tag = "SELECT " + strconv.Itoa(len(res.Rows))
 	}
 	msg(w, 'C', cstr(tag))
+}
+
+// numParams is the number of parameters a statement takes: the highest $n,
+// or more if Parse declared more types.
+func numParams(p pgwire.Parse) int {
+	n := len(p.ParamOIDs)
+	replacePlaceholders(p.Query, func(i int) string {
+		n = max(n, i)
+		return ""
+	})
+	return n
+}
+
+// binaryParam reports whether a Bind sends a value in binary; the fake would
+// paste the raw bytes into the SQL.
+func binaryParam(b pgwire.Bind) bool {
+	for i, f := range b.Formats {
+		if f != 0 && b.Params[i] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func bindParams(sql string, params [][]byte) string {
