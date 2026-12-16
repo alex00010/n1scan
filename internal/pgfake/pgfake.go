@@ -55,11 +55,9 @@ type Options struct {
 	Delay time.Duration
 }
 
-// portal is a bound prepared statement. described records whether a
-// Describe ('P') was answered for this portal since it was bound.
+// portal is a bound prepared statement.
 type portal struct {
-	bind      pgwire.Bind
-	described bool
+	bind pgwire.Bind
 }
 
 // Start listens on a free loopback port.
@@ -252,12 +250,13 @@ func (s *Server) handle(c net.Conn) {
 			if res == nil || len(res.Columns) == 0 {
 				msg(w, 'n')
 			} else {
-				rowDescription(w, res.Columns)
+				var formats []int16
 				if kind == 'P' {
-					p := portals[name]
-					p.described = true
-					portals[name] = p
+					// A portal's description carries the formats asked for
+					// in Bind; a statement's says text until it is bound.
+					formats, _ = resultFormats(portals[name].bind.ResultFormats, len(res.Columns))
 				}
+				rowDescription(w, res.Columns, formats)
 			}
 		case 'E':
 			if bytes.IndexByte(body, 0) < 0 {
@@ -275,18 +274,16 @@ func (s *Server) handle(c net.Conn) {
 				failExtended("42601", err.Error())
 				break
 			}
-			// pgfake only speaks text, but drivers in extended mode ask for
-			// binary results for some column types (pgx asks for binary for
-			// int8) and decode the rows in the format they asked for unless
-			// a RowDescription precedes them. Repeat the RowDescription
-			// here, unless the portal was already described, so the text
-			// rows are decoded as text. Real PostgreSQL never sends
-			// RowDescription on Execute; this is a deliberate simplification
-			// so the fake stays text-only.
-			if res != nil && len(res.Columns) > 0 && !p.described {
-				rowDescription(w, res.Columns)
+			// Like PostgreSQL, send no RowDescription here: the client has
+			// it from Describe and gets the rows in the formats it asked for
+			// in Bind (pgx asks for binary int8, for example).
+			rows, err := dataRows(res, p.bind.ResultFormats)
+			if err != nil {
+				e := err.(sqlError)
+				failExtended(e.code, e.text)
+				break
 			}
-			writeResult(w, res)
+			writeResult(w, res, rows)
 		case 'C':
 			kind, name := pgwire.DecodeClose(body)
 			switch kind {
@@ -329,9 +326,10 @@ func (s *Server) query(w *bufio.Writer, sql string) {
 		return
 	}
 	if res != nil && len(res.Columns) > 0 {
-		rowDescription(w, res.Columns)
+		rowDescription(w, res.Columns, nil)
 	}
-	writeResult(w, res)
+	rows, _ := dataRows(res, nil) // all text, cannot fail
+	writeResult(w, res, rows)
 }
 
 func (s *Server) run(sql string) (*Result, error) {
@@ -353,41 +351,126 @@ func parameterDescription(w *bufio.Writer, count int, oids []uint32) {
 	msg(w, 't', b)
 }
 
-func rowDescription(w *bufio.Writer, cols []Column) {
+// rowDescription describes cols; formats holds one format code per column,
+// or nil for all text.
+func rowDescription(w *bufio.Writer, cols []Column, formats []int16) {
 	b := u16(uint16(len(cols)))
-	for _, col := range cols {
-		oid := col.OID
-		if oid == 0 {
-			oid = 25
+	for i, col := range cols {
+		var format int16
+		if formats != nil {
+			format = formats[i]
 		}
 		b = append(b, cstr(col.Name)...)
-		b = append(b, u32(0)...)      // table oid
-		b = append(b, u16(0)...)      // attnum
-		b = append(b, u32(oid)...)    // type oid
-		b = append(b, u16(0xffff)...) // typlen -1
+		b = append(b, u32(0)...)             // table oid
+		b = append(b, u16(0)...)             // attnum
+		b = append(b, u32(col.typeOID())...) // type oid
+		b = append(b, u16(0xffff)...)        // typlen -1
 		b = append(b, u32(0xffffffff)...)
-		b = append(b, u16(0)...) // text format
+		b = append(b, u16(uint16(format))...)
 	}
 	msg(w, 'T', b)
 }
 
-func writeResult(w *bufio.Writer, res *Result) {
+func (c Column) typeOID() uint32 {
+	if c.OID == 0 {
+		return 25
+	}
+	return c.OID
+}
+
+// resultFormats expands the result format codes of a Bind to one per
+// column, the way PostgreSQL reads them: none means all text, one applies to
+// every column.
+func resultFormats(codes []int16, columns int) ([]int16, error) {
+	formats := make([]int16, columns)
+	switch len(codes) {
+	case 0:
+	case 1:
+		for i := range formats {
+			formats[i] = codes[0]
+		}
+	case columns:
+		copy(formats, codes)
+	default:
+		return nil, sqlError{"08P01", fmt.Sprintf("bind message has %d result formats but query has %d columns", len(codes), columns)}
+	}
+	return formats, nil
+}
+
+// sqlError is an error the client gets with its own SQLSTATE.
+type sqlError struct{ code, text string }
+
+func (e sqlError) Error() string { return e.text }
+
+// dataRows encodes the rows of res as DataRow bodies, each value in the
+// format asked for in Bind (no codes: all text). Binary is supported for the
+// integer, bool and text types; the values in a Result are text either way.
+// Errors are sqlErrors.
+func dataRows(res *Result, codes []int16) ([][]byte, error) {
+	if res == nil || len(res.Columns) == 0 {
+		return nil, nil
+	}
+	formats, err := resultFormats(codes, len(res.Columns))
+	if err != nil {
+		return nil, err
+	}
+	var rows [][]byte
+	for _, row := range res.Rows {
+		d := u16(uint16(len(row)))
+		for i, v := range row {
+			if v == nil {
+				d = append(d, u32(0xffffffff)...)
+				continue
+			}
+			value := []byte(*v)
+			if i < len(formats) && formats[i] != 0 {
+				if value, err = binaryValue(res.Columns[i].typeOID(), formats[i], *v); err != nil {
+					return nil, err
+				}
+			}
+			d = append(d, u32(uint32(len(value)))...)
+			d = append(d, value...)
+		}
+		rows = append(rows, d)
+	}
+	return rows, nil
+}
+
+func binaryValue(oid uint32, format int16, v string) ([]byte, error) {
+	if format != 1 {
+		return nil, sqlError{"22023", fmt.Sprintf("unsupported format code: %d", format)}
+	}
+	bits := map[uint32]int{21: 16, 23: 32, 20: 64}[oid]
+	switch {
+	case bits > 0:
+		n, err := strconv.ParseInt(v, 10, bits)
+		if err != nil {
+			return nil, sqlError{"22P02", fmt.Sprintf("invalid input syntax for type oid %d: %q", oid, v)}
+		}
+		b := make([]byte, 8)
+		binary.BigEndian.PutUint64(b, uint64(n))
+		return b[8-bits/8:], nil
+	case oid == 16:
+		t, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, sqlError{"22P02", fmt.Sprintf("invalid input syntax for type boolean: %q", v)}
+		}
+		if t {
+			return []byte{1}, nil
+		}
+		return []byte{0}, nil
+	case oid == 25 || oid == 1043 || oid == 19: // text, varchar, name
+		return []byte(v), nil
+	}
+	return nil, sqlError{"0A000", fmt.Sprintf("the simulated server cannot send type oid %d in binary", oid)}
+}
+
+func writeResult(w *bufio.Writer, res *Result, rows [][]byte) {
 	if res == nil {
 		res = &Result{}
 	}
-	if len(res.Columns) > 0 {
-		for _, row := range res.Rows {
-			d := u16(uint16(len(row)))
-			for _, v := range row {
-				if v == nil {
-					d = append(d, u32(0xffffffff)...)
-					continue
-				}
-				d = append(d, u32(uint32(len(*v)))...)
-				d = append(d, *v...)
-			}
-			msg(w, 'D', d)
-		}
+	for _, d := range rows {
+		msg(w, 'D', d)
 	}
 	tag := res.Tag
 	if tag == "" {

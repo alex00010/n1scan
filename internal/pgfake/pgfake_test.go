@@ -1,0 +1,188 @@
+package pgfake
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/alex00010/n1scan/internal/pgwire"
+)
+
+// wire is a raw protocol client, for checking exactly what the fake sends.
+type wire struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+type reply struct {
+	t    byte
+	body []byte
+}
+
+func dial(t *testing.T, h Handler) *wire {
+	t.Helper()
+	s, err := Start(h, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	c, err := net.Dial("tcp", s.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	startup := append(u32(196608), "user\x00u\x00\x00"...)
+	c.Write(append(u32(uint32(4+len(startup))), startup...))
+	w := &wire{t: t, c: c, r: bufio.NewReader(c)}
+	w.ready()
+	return w
+}
+
+func (w *wire) send(t byte, parts ...[]byte) {
+	var body []byte
+	for _, p := range parts {
+		body = append(body, p...)
+	}
+	if _, err := w.c.Write(append(append([]byte{t}, u32(uint32(4+len(body)))...), body...)); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// sync sends Sync and returns everything up to and including ReadyForQuery.
+func (w *wire) sync() []reply {
+	w.t.Helper()
+	w.send('S')
+	return w.ready()
+}
+
+func (w *wire) ready() []reply {
+	w.t.Helper()
+	var out []reply
+	for {
+		t, body, err := read(w.r)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, reply{t, body})
+		if t == 'Z' {
+			return out
+		}
+	}
+}
+
+func (w *wire) parse(name, sql string) { w.send('P', cstr(name), cstr(sql), u16(0)) }
+
+func (w *wire) bind(portal, statement string, paramFormats []int16, params [][]byte, resultFormats []int16) {
+	b := append(cstr(portal), cstr(statement)...)
+	b = append(b, u16(uint16(len(paramFormats)))...)
+	for _, f := range paramFormats {
+		b = append(b, u16(uint16(f))...)
+	}
+	b = append(b, u16(uint16(len(params)))...)
+	for _, p := range params {
+		if p == nil {
+			b = append(b, u32(0xffffffff)...)
+			continue
+		}
+		b = append(b, u32(uint32(len(p)))...)
+		b = append(b, p...)
+	}
+	b = append(b, u16(uint16(len(resultFormats)))...)
+	for _, f := range resultFormats {
+		b = append(b, u16(uint16(f))...)
+	}
+	w.send('B', b)
+}
+
+func (w *wire) describe(kind byte, name string) { w.send('D', []byte{kind}, cstr(name)) }
+func (w *wire) execute(portal string)           { w.send('E', cstr(portal), u32(0)) }
+
+func types(replies []reply) string {
+	var b []byte
+	for _, r := range replies {
+		b = append(b, r.t)
+	}
+	return string(b)
+}
+
+func errorCode(t *testing.T, replies []reply) string {
+	t.Helper()
+	for _, r := range replies {
+		if r.t == 'E' {
+			code, _ := pgwire.DecodeError(r.body)
+			return code
+		}
+	}
+	t.Fatalf("no error in %q", types(replies))
+	return ""
+}
+
+func TestExecuteSendsRowsInBindFormats(t *testing.T) {
+	w := dial(t, func(string) (*Result, error) {
+		return &Result{
+			Columns: []Column{{Name: "a", OID: 21}, {Name: "b", OID: 23}, {Name: "c", OID: 20}, {Name: "d", OID: 16}, {Name: "e"}, {Name: "f", OID: 20}},
+			Rows:    [][]*string{{Str(7), Str(-8), Str(9), Str("t"), Str("x"), nil}},
+		}, nil
+	})
+	w.parse("", "SELECT")
+	w.bind("", "", nil, nil, []int16{1})
+	w.describe('P', "")
+	w.execute("")
+	got := w.sync()
+	// No RowDescription after Execute: the client has it from Describe.
+	if types(got) != "12TDCZ" {
+		t.Fatalf("got %q", types(got))
+	}
+	desc := got[2].body
+	if format := binary.BigEndian.Uint16(desc[len(desc)-2:]); format != 1 {
+		t.Fatalf("described format %d, want binary", format)
+	}
+	var cells [][]byte
+	pgwire.DataRowCells(got[3].body, 8, func(_ int, c []byte) { cells = append(cells, c) })
+	want := [][]byte{{0, 7}, {0xff, 0xff, 0xff, 0xf8}, {0, 0, 0, 0, 0, 0, 0, 9}, {1}, []byte("x"), nil}
+	if len(cells) != len(want) {
+		t.Fatalf("cells %v", cells)
+	}
+	for i := range want {
+		if !bytes.Equal(cells[i], want[i]) || (cells[i] == nil) != (want[i] == nil) {
+			t.Fatalf("cell %d: %v, want %v", i, cells[i], want[i])
+		}
+	}
+
+	// Text unless asked otherwise, per column when there is one code each.
+	w.bind("", "", nil, nil, []int16{0, 0, 1, 0, 0, 0})
+	w.execute("")
+	got = w.sync()
+	cells = nil
+	pgwire.DataRowCells(got[1].body, 8, func(_ int, c []byte) { cells = append(cells, c) })
+	if types(got) != "2DCZ" || string(cells[0]) != "7" || !bytes.Equal(cells[2], []byte{0, 0, 0, 0, 0, 0, 0, 9}) || string(cells[3]) != "t" {
+		t.Fatalf("got %q %q", types(got), cells)
+	}
+}
+
+func TestDataRowsErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		col   Column
+		value string
+		codes []int16
+		want  string
+	}{
+		{"numeric in binary", Column{Name: "n", OID: 1700}, "1.5", []int16{1}, "0A000"},
+		{"not an int8", Column{Name: "n", OID: 20}, "x", []int16{1}, "22P02"},
+		{"int2 out of range", Column{Name: "n", OID: 21}, "70000", []int16{1}, "22P02"},
+		{"unknown format code", Column{Name: "n", OID: 20}, "1", []int16{2}, "22023"},
+		{"format count mismatch", Column{Name: "n", OID: 20}, "1", []int16{0, 1}, "08P01"},
+	} {
+		res := &Result{Columns: []Column{tc.col}, Rows: [][]*string{{Str(tc.value)}}}
+		_, err := dataRows(res, tc.codes)
+		if e, ok := err.(sqlError); !ok || e.code != tc.want {
+			t.Errorf("%s: got %v, want %s", tc.name, err, tc.want)
+		}
+	}
+}

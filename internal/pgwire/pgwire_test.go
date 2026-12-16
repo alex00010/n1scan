@@ -41,10 +41,14 @@ func TestDecodeBind(t *testing.T) {
 	b = append(b, 0, 2)       // two params
 	b = append(b, 0, 0, 0, 4, 0, 0, 0, 42)
 	b = append(b, 0xff, 0xff, 0xff, 0xff) // NULL
-	b = append(b, 0, 0)                   // result formats
+	b = append(b, 0, 2, 0, 1, 0, 0)       // result formats: binary, text
 	bind, err := DecodeBind(b)
-	if err != nil || bind.Portal != "p1" || bind.Statement != "s1" || len(bind.Params) != 2 || bind.Params[1] != nil || bind.Formats[1] != 1 {
+	if err != nil || bind.Portal != "p1" || bind.Statement != "s1" || len(bind.Params) != 2 || bind.Params[1] != nil || bind.Formats[1] != 1 ||
+		len(bind.ResultFormats) != 2 || bind.ResultFormats[0] != 1 || bind.ResultFormats[1] != 0 {
 		t.Fatalf("%v %+v", err, bind)
+	}
+	if _, err := DecodeBind(b[:len(b)-2]); err == nil {
+		t.Fatal("short result formats should fail")
 	}
 	if _, err := DecodeBind([]byte("p\x00s\x00\x00")); err == nil {
 		t.Fatal("short bind should fail")

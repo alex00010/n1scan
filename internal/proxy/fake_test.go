@@ -68,7 +68,9 @@ func testProxyAgainstFake(t *testing.T, mode pgx.QueryExecMode) {
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		rows.Scan(&id)
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
 		ids = append(ids, id)
 	}
 	if len(ids) != 6 {
@@ -86,7 +88,13 @@ func testProxyAgainstFake(t *testing.T, mode pgx.QueryExecMode) {
 	if len(qs) != 7 {
 		t.Fatalf("got %d queries", len(qs))
 	}
-	if qs[0].Sample == nil || len(qs[0].Sample.Cols) != 1 || len(qs[0].Sample.Cols[0]) != 6 || qs[0].Sample.Column(0) != "id" {
+	// With a cached statement PostgreSQL sends the RowDescription only when
+	// the statement is prepared, not with the rows, so the column has no name.
+	column := "id"
+	if mode != pgx.QueryExecModeSimpleProtocol {
+		column = "column 1"
+	}
+	if qs[0].Sample == nil || len(qs[0].Sample.Cols) != 1 || len(qs[0].Sample.Cols[0]) != 6 || qs[0].Sample.Column(0) != column {
 		t.Fatalf("parent result not sampled: %+v", qs[0].Sample)
 	}
 	for i, q := range qs[1:] {
