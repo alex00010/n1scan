@@ -241,8 +241,9 @@ func (s *Server) handle(c net.Conn) {
 			}
 			res, err := s.handler(sql)
 			if err != nil {
-				failExtended("42601", err.Error())
-				break
+				// PostgreSQL reports this when the statement runs: describe
+				// it as returning nothing and let Execute send the error.
+				res = nil
 			}
 			if kind == 'S' {
 				parameterDescription(w, paramCount, statement.ParamOIDs)

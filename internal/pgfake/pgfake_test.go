@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -184,5 +185,23 @@ func TestDataRowsErrors(t *testing.T) {
 		if e, ok := err.(sqlError); !ok || e.code != tc.want {
 			t.Errorf("%s: got %v, want %s", tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestHandlerErrorIsReportedAtExecute(t *testing.T) {
+	w := dial(t, func(sql string) (*Result, error) {
+		return nil, errors.New("relation \"missing\" does not exist")
+	})
+	w.parse("s1", "SELECT * FROM missing WHERE id = $1")
+	w.describe('S', "s1")
+	if got := w.sync(); types(got) != "1tnZ" {
+		t.Fatalf("prepare: got %q", types(got))
+	}
+	w.bind("", "s1", nil, [][]byte{[]byte("1")}, nil)
+	w.describe('P', "")
+	w.execute("")
+	got := w.sync()
+	if types(got) != "2nEZ" || errorCode(t, got) != "42601" {
+		t.Fatalf("execute: got %q", types(got))
 	}
 }

@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/alex00010/n1scan/internal/event"
@@ -101,5 +103,47 @@ func testProxyAgainstFake(t *testing.T, mode pgx.QueryExecMode) {
 		if q.Fingerprint != "select title from posts where author_id = ?" || len(q.ParamHashes) != 1 || !qs[0].Sample.Has(0, q.ParamHashes[0]) {
 			t.Fatalf("lookup %d: %+v", i, q)
 		}
+	}
+}
+
+// A statement the server rejects must still be recorded: PostgreSQL reports
+// the error at Execute, after a successful prepare.
+func TestProxyRecordsFailingStatementOnFake(t *testing.T) {
+	fake, err := pgfake.Start(func(sql string) (*pgfake.Result, error) {
+		if strings.Contains(sql, "missing") {
+			return nil, errors.New(`relation "missing" does not exist`)
+		}
+		return fakeHandler(sql)
+	}, pgfake.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fake.Close()
+	s := &sink{}
+	srv, err := Listen(Config{Listen: "127.0.0.1:0", Upstream: fake.Addr(), OnQuery: s.add, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve()
+	defer srv.Close()
+
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://u@%s/db?sslmode=disable", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	var n int64
+	if err := c.QueryRow(ctx, "SELECT id FROM missing WHERE id = $1", 1).Scan(&n); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("got %v", err)
+	}
+	qs := waitFor(t, s, func(qs []event.Query) bool { return len(qs) >= 1 })
+	if len(qs) != 1 || qs[0].Fingerprint != "select id from missing where id = ?" || !strings.Contains(qs[0].Err, "does not exist") {
+		t.Fatalf("got %+v", qs)
 	}
 }
