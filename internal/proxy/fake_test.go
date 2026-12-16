@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/alex00010/n1scan/internal/event"
@@ -29,6 +31,15 @@ func fakeHandler(sql string) (*pgfake.Result, error) {
 }
 
 func TestProxyAgainstFake(t *testing.T) {
+	testProxyAgainstFake(t, pgx.QueryExecModeSimpleProtocol)
+}
+
+func TestProxyAgainstFakeExtendedProtocol(t *testing.T) {
+	testProxyAgainstFake(t, pgx.QueryExecModeCacheStatement)
+}
+
+func testProxyAgainstFake(t *testing.T, mode pgx.QueryExecMode) {
+	t.Helper()
 	fake, err := pgfake.Start(fakeHandler, pgfake.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +58,7 @@ func TestProxyAgainstFake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	cfg.DefaultQueryExecMode = mode
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +70,9 @@ func TestProxyAgainstFake(t *testing.T) {
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		rows.Scan(&id)
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
 		ids = append(ids, id)
 	}
 	if len(ids) != 6 {
@@ -77,12 +90,60 @@ func TestProxyAgainstFake(t *testing.T) {
 	if len(qs) != 7 {
 		t.Fatalf("got %d queries", len(qs))
 	}
-	if qs[0].Sample == nil || len(qs[0].Sample.Cols) != 1 || len(qs[0].Sample.Cols[0]) != 6 || qs[0].Sample.Column(0) != "id" {
+	// With a cached statement PostgreSQL sends the RowDescription only when
+	// the statement is prepared, not with the rows, so the column has no name.
+	column := "id"
+	if mode != pgx.QueryExecModeSimpleProtocol {
+		column = "column 1"
+	}
+	if qs[0].Sample == nil || len(qs[0].Sample.Cols) != 1 || len(qs[0].Sample.Cols[0]) != 6 || qs[0].Sample.Column(0) != column {
 		t.Fatalf("parent result not sampled: %+v", qs[0].Sample)
 	}
 	for i, q := range qs[1:] {
 		if q.Fingerprint != "select title from posts where author_id = ?" || len(q.ParamHashes) != 1 || !qs[0].Sample.Has(0, q.ParamHashes[0]) {
 			t.Fatalf("lookup %d: %+v", i, q)
 		}
+	}
+}
+
+// A statement the server rejects must still be recorded: PostgreSQL reports
+// the error at Execute, after a successful prepare.
+func TestProxyRecordsFailingStatementOnFake(t *testing.T) {
+	fake, err := pgfake.Start(func(sql string) (*pgfake.Result, error) {
+		if strings.Contains(sql, "missing") {
+			return nil, errors.New(`relation "missing" does not exist`)
+		}
+		return fakeHandler(sql)
+	}, pgfake.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fake.Close()
+	s := &sink{}
+	srv, err := Listen(Config{Listen: "127.0.0.1:0", Upstream: fake.Addr(), OnQuery: s.add, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve()
+	defer srv.Close()
+
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://u@%s/db?sslmode=disable", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	var n int64
+	if err := c.QueryRow(ctx, "SELECT id FROM missing WHERE id = $1", 1).Scan(&n); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("got %v", err)
+	}
+	qs := waitFor(t, s, func(qs []event.Query) bool { return len(qs) >= 1 })
+	if len(qs) != 1 || qs[0].Fingerprint != "select id from missing where id = ?" || !strings.Contains(qs[0].Err, "does not exist") {
+		t.Fatalf("got %+v", qs)
 	}
 }

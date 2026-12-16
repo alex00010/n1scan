@@ -17,7 +17,7 @@ Thanks for looking. Issues and pull requests are welcome; small focused PRs are 
 | `internal/explain` | read-only EXPLAIN and index suggestions |
 | `internal/report`, `internal/tui` | text, JSON and Markdown output, report documents, diff; the live screen |
 | `internal/config` | `.n1scan.yaml` query budgets |
-| `internal/pgfake` | an in-process PostgreSQL (simple protocol) for the demo and for tests |
+| `internal/pgfake` | an in-process PostgreSQL (simple and extended query protocol) for the demo and for tests |
 | `clients/` | real-driver test matrix (Go, Node, Python, psql) |
 | `eval/` | scenarios with a known answer and the precision/recall gate |
 | `bench/` | benchmark against sql-tap and proxy overhead |

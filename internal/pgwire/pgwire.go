@@ -149,6 +149,9 @@ type Bind struct {
 	Statement string
 	Formats   []int16 // per-parameter format codes, already expanded
 	Params    [][]byte
+	// ResultFormats are the result column format codes as sent: none means
+	// all text, one applies to every column, otherwise one per column.
+	ResultFormats []int16
 }
 
 // DecodeBind decodes a Bind message body.
@@ -195,6 +198,18 @@ func DecodeBind(body []byte) (Bind, error) {
 		}
 		b.Params = append(b.Params, body[:l:l])
 		body = body[l:]
+	}
+	if len(body) >= 2 {
+		nr := int(binary.BigEndian.Uint16(body))
+		body = body[2:]
+		if len(body) < 2*nr {
+			return b, short
+		}
+		b.ResultFormats = make([]int16, nr)
+		for i := range b.ResultFormats {
+			b.ResultFormats[i] = int16(binary.BigEndian.Uint16(body))
+			body = body[2:]
+		}
 	}
 	b.Formats = make([]int16, np)
 	for i := range b.Formats {
