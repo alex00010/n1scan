@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,5 +204,28 @@ func TestHandlerErrorIsReportedAtExecute(t *testing.T) {
 	got := w.sync()
 	if types(got) != "2nEZ" || errorCode(t, got) != "42601" {
 		t.Fatalf("execute: got %q", types(got))
+	}
+}
+
+func TestPortalKeepsItsSQLFromBind(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	w := dial(t, func(sql string) (*Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, sql)
+		return &Result{Tag: "SELECT 0"}, nil
+	})
+	w.parse("", "SELECT $1")
+	w.bind("", "", nil, [][]byte{[]byte("bound")}, nil)
+	w.parse("", "SELECT 'replaced'") // replaces the unnamed statement only
+	w.execute("")
+	if got := w.sync(); types(got) != "121CZ" {
+		t.Fatalf("got %q", types(got))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "SELECT 'bound'" {
+		t.Fatalf("ran %q", seen)
 	}
 }

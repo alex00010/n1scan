@@ -55,9 +55,11 @@ type Options struct {
 	Delay time.Duration
 }
 
-// portal is a bound prepared statement.
+// portal is a bound prepared statement. Its SQL is fixed at Bind, so a later
+// Parse that replaces the statement does not change what the portal runs.
 type portal struct {
 	bind pgwire.Bind
+	sql  string
 }
 
 // Start listens on a free loopback port.
@@ -193,11 +195,12 @@ func (s *Server) handle(c net.Conn) {
 				failExtended("08P01", err.Error())
 				break
 			}
-			if _, ok := statements[b.Statement]; !ok {
+			statement, ok := statements[b.Statement]
+			if !ok {
 				failExtended("26000", fmt.Sprintf("prepared statement %q does not exist", b.Statement))
 				break
 			}
-			portals[b.Portal] = portal{bind: b}
+			portals[b.Portal] = portal{bind: b, sql: bindParams(statement.Query, b.Params)}
 			msg(w, '2')
 		case 'D':
 			// Describe and Close have the same kind-and-name payload.
@@ -232,7 +235,7 @@ func (s *Server) handle(c net.Conn) {
 					failExtended("34000", fmt.Sprintf("portal %q does not exist", name))
 					break
 				}
-				sql = bindParams(statements[p.bind.Statement].Query, p.bind.Params)
+				sql = p.sql
 			default:
 				failExtended("08P01", "invalid Describe kind")
 			}
@@ -270,7 +273,7 @@ func (s *Server) handle(c net.Conn) {
 				failExtended("34000", fmt.Sprintf("portal %q does not exist", name))
 				break
 			}
-			res, err := s.run(bindParams(statements[p.bind.Statement].Query, p.bind.Params))
+			res, err := s.run(p.sql)
 			if err != nil {
 				failExtended("42601", err.Error())
 				break
