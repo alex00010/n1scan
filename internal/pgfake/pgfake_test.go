@@ -285,3 +285,32 @@ func TestUnsupportedMessageIsNamed(t *testing.T) {
 		}
 	}
 }
+
+func TestBindParams(t *testing.T) {
+	ten := [][]byte{[]byte("a"), []byte("b"), []byte("c"), []byte("d"), []byte("e"), []byte("f"), []byte("g"), []byte("h"), []byte("i"), []byte("j")}
+	for _, tc := range []struct {
+		sql    string
+		params [][]byte
+		want   string
+	}{
+		{"SELECT $1", ten, "SELECT 'a'"},
+		{"SELECT $10, $1", ten, "SELECT 'j', 'a'"},
+		{"SELECT $1", [][]byte{nil}, "SELECT NULL"},
+		{"SELECT $1", [][]byte{[]byte("it's")}, "SELECT 'it''s'"},
+		{"SELECT '$1', $1", ten, "SELECT '$1', 'a'"},
+		{"SELECT 'it''s $1', $1", ten, "SELECT 'it''s $1', 'a'"},
+		{`SELECT E'\' $1', $1`, ten, `SELECT E'\' $1', 'a'`},
+		{`SELECT "$1", "a""$1", $1`, ten, `SELECT "$1", "a""$1", 'a'`},
+		{"SELECT a$1 FROM t WHERE x = $1", ten, "SELECT a$1 FROM t WHERE x = 'a'"},
+		{"SELECT $1 -- $1\n, $2", ten, "SELECT 'a' -- $1\n, 'b'"},
+		{"SELECT /* $1 /* $1 */ $1 */ $1", ten, "SELECT /* $1 /* $1 */ $1 */ 'a'"},
+		{"SELECT $$ $1 $$, $tag$ $1 $$ $tag$, $1", ten, "SELECT $$ $1 $$, $tag$ $1 $$ $tag$, 'a'"},
+		{"SELECT $2", ten[:1], "SELECT $2"},
+		{"SELECT $0", ten, "SELECT $0"},
+		{"SELECT '$1", ten, "SELECT '$1"},
+	} {
+		if got := bindParams(tc.sql, tc.params); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
